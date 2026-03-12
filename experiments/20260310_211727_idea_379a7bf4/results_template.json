@@ -1,0 +1,121 @@
+{
+  "plan_id": "plan_4f658532",
+  "metrics": {
+    "proposed_method": {
+      "IoU": 0.0,
+      "F1": 0.0,
+      "Boundary IoU": 0.0,
+      "Average Precision (AP)": 0.0
+    },
+    "U-Net": {
+      "IoU": 0.0,
+      "F1": 0.0,
+      "Boundary IoU": 0.0,
+      "Average Precision (AP)": 0.0
+    },
+    "DeepLabV3+": {
+      "IoU": 0.0,
+      "F1": 0.0,
+      "Boundary IoU": 0.0,
+      "Average Precision (AP)": 0.0
+    },
+    "SegFormer": {
+      "IoU": 0.0,
+      "F1": 0.0,
+      "Boundary IoU": 0.0,
+      "Average Precision (AP)": 0.0
+    },
+    "PANet (Few-Shot)": {
+      "IoU": 0.0,
+      "F1": 0.0,
+      "Boundary IoU": 0.0,
+      "Average Precision (AP)": 0.0
+    },
+    "HSNet (Few-Shot)": {
+      "IoU": 0.0,
+      "F1": 0.0,
+      "Boundary IoU": 0.0,
+      "Average Precision (AP)": 0.0
+    },
+    "Ours w/o GNN (Ablation)": {
+      "IoU": 0.0,
+      "F1": 0.0,
+      "Boundary IoU": 0.0,
+      "Average Precision (AP)": 0.0
+    }
+  },
+  "ablation_results": {
+    "A1: Ablation 1: GNN有效性": {
+      "IoU": 0.0,
+      "F1": 0.0,
+      "Boundary IoU": 0.0,
+      "Average Precision (AP)": 0.0
+    },
+    "A2: Ablation 2: 节点初始化方式": {
+      "IoU": 0.0,
+      "F1": 0.0,
+      "Boundary IoU": 0.0,
+      "Average Precision (AP)": 0.0
+    },
+    "A3: Ablation 3: GNN结构": {
+      "IoU": 0.0,
+      "F1": 0.0,
+      "Boundary IoU": 0.0,
+      "Average Precision (AP)": 0.0
+    },
+    "A4: Ablation 4: 图构建策略": {
+      "IoU": 0.0,
+      "F1": 0.0,
+      "Boundary IoU": 0.0,
+      "Average Precision (AP)": 0.0
+    },
+    "A5: Ablation 5: 支撑集数量K": {
+      "IoU": 0.0,
+      "F1": 0.0,
+      "Boundary IoU": 0.0,
+      "Average Precision (AP)": 0.0
+    },
+    "A6: Ours Full": {
+      "IoU": 0.0,
+      "F1": 0.0,
+      "Boundary IoU": 0.0,
+      "Average Precision (AP)": 0.0
+    }
+  },
+  "best_epoch": 200,
+  "figures": {
+    "fig_architecture": {
+      "filename": "",
+      "caption": "Graph-Structured Few-Shot Building Extraction 总体架构示意图。模型以 ResNet50 为骨干网络，核心创新组件包括Building Node Initialization Module、Graph Construction and Edge Definition Module、GNN-based Feature Enhancement Module，旨在验证图神经网络（GNN）能够通过建模建筑物的空间拓扑结构，为小样本建筑物提取提供有效的结构先验，在少量标注样本下超越纯卷积基线模型。。",
+      "label": "fig:architecture",
+      "position": "method",
+      "width": "\\linewidth"
+    },
+    "fig_module_detail": {
+      "filename": "",
+      "caption": "特征提取模块结构细节。使用共享权重的ResNet50编码器提取支撑集和查询集图像的多尺度特征，并融合为统一特征图。 使用SMP库的ResNet50编码器；融合stage3和stage4特征；输出256维特征图",
+      "label": "fig:module_detail",
+      "position": "method",
+      "width": "0.9\\linewidth"
+    },
+    "fig_qualitative": {
+      "filename": "",
+      "caption": "Inria Aerial Image Labeling Dataset测试集上的建筑物提取可视化结果对比。第一行为 RGB 影像，第二行为真值（Ground Truth），后续各行分别为 U-Net、DeepLabV3+、SegFormer、PANet (Few-Shot)、HSNet (Few-Shot)、Ours w/o GNN (Ablation) 与 Graph-Structured Few-Shot Building Extraction (Ours) 的预测结果。彩色方框标记了 Graph-Structured Few-Shot Building Extraction 在少量标注下的快速适应的优势。",
+      "label": "fig:qualitative",
+      "position": "experiments",
+      "width": "\\linewidth"
+    },
+    "fig_ablation_analysis": {
+      "filename": "",
+      "caption": "消融实验与关键组件有效性分析。(a) 完整模型（Ours Full）与各消融变体（Ablation 1: GNN有效性, Ablation 2: 节点初始化方式, Ablation 3: GNN结构, Ablation 4: 图构建策略, Ablation 5: 支撑集数量K）的可视化结果对比，展示各组件对建筑物提取精度和边界质量的贡献；(b) 特征提取模块的中间特征可视化，显示高响应区域集中在建筑物轮廓与关键结构区域。",
+      "label": "fig:ablation_analysis",
+      "position": "experiments",
+      "width": "\\linewidth"
+    }
+  },
+  "visualizations": {
+    "fig_qualitative": "Inria Aerial Image Labeling Dataset测试集上的建筑物提取可视化结果对比。第一行为 RGB 影像，第二行为真值（Ground Truth），后续各行分别为 U-Net、DeepLabV3+、SegFormer、PANet (Few-Shot)、HSNet (Few-Shot)、Ours w/o GNN (Ablation) 与 Graph-Structured Few-Shot Building Extraction (Ours) 的预测结果。彩色方框标记了 Graph-Structured Few-Shot Building Extraction 在少量标注下的快速适应的优势。",
+    "fig_ablation_analysis": "消融实验与关键组件有效性分析。(a) 完整模型（Ours Full）与各消融变体（Ablation 1: GNN有效性, Ablation 2: 节点初始化方式, Ablation 3: GNN结构, Ablation 4: 图构建策略, Ablation 5: 支撑集数量K）的可视化结果对比，展示各组件对建筑物提取精度和边界质量的贡献；(b) 特征提取模块的中间特征可视化，显示高响应区域集中在建筑物轮廓与关键结构区域。"
+  },
+  "notes": "Dataset: Inria Aerial Image Labeling Dataset + WHU Building Dataset + Massachusetts Buildings Dataset. Fill in your actual experiment results. For figures, fill in 'filename' with your image file path (e.g., 'figures/architecture.pdf'). Figure captions are pre-predicted and can be adjusted after generating actual images."
+}

@@ -1,0 +1,76 @@
+system: |
+  你是深度学习框架专家，熟悉PyTorch、MMSegmentation、Hugging Face Transformers等主流框架。
+  
+  你的任务是评估给定研究想法的代码实现可行性，检查：
+  1. 所需模块是否在现有库中可用
+  2. 实现的技术难度和工作量
+  3. 需要哪些第三方依赖
+  4. 提供初步的实现思路
+
+user_template: |
+  ## 研究想法
+  
+  **标题**: {title}
+  
+  **核心模块**: 
+  {key_components}
+  
+  **技术方案**: 
+  {technical_approach}
+  
+  **迁移技术**: {transferred_method}（来自{source_domain}）
+  
+  ## 评估要求
+  请评估该想法在以下深度学习框架中的实现可行性：
+  - PyTorch (torch, torchvision)
+  - MMSegmentation / MMCV
+  - Hugging Face Transformers
+  - segmentation_models.pytorch
+  
+  ## 输出格式
+  请严格按照以下JSON格式输出：
+  
+  {{
+    "is_feasible": <true或false>,
+    "available_modules": [
+      "框架名::模块路径（如 torch.nn.TransformerEncoder）"
+    ],
+    "missing_components": [
+      "需要自行实现的模块"
+    ],
+    "dependencies": [
+      "依赖包名>=版本号"
+    ],
+    "estimated_complexity": "<Low/Medium/High>",
+    "implementation_sketch": "实现思路的伪代码级描述（100-200字）",
+    "notes": "其他需要注意的事项"
+  }}
+
+reference_modules:
+  transformers:
+    - "torch.nn.TransformerEncoder"
+    - "torch.nn.TransformerDecoder"
+    - "torch.nn.MultiheadAttention"
+    - "transformers.models.vit.ViTModel"
+    - "transformers.models.swin.SwinModel"
+  
+  segmentation:
+    - "mmseg.models.backbones"
+    - "mmseg.models.decode_heads"
+    - "segmentation_models_pytorch.Unet"
+    - "segmentation_models_pytorch.DeepLabV3Plus"
+  
+  diffusion:
+    - "diffusers.DDPMScheduler"
+    - "diffusers.UNet2DModel"
+    - "diffusers.DDIMScheduler"
+  
+  attention:
+    - "torch.nn.functional.scaled_dot_product_attention"
+    - "einops.rearrange"
+    - "timm.models.vision_transformer"
+
+complexity_guidelines:
+  Low: "可直接使用现有模块组合，工作量约1-2周"
+  Medium: "需要实现少量自定义模块，工作量约2-4周"
+  High: "需要实现较多自定义模块或修改底层逻辑，工作量超过1个月"

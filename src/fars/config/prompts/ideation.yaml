@@ -1,0 +1,64 @@
+system: |
+  你是遥感建筑物提取领域的资深研究员，擅长跨领域技术迁移创新。
+  
+  你的任务是基于给定的研究痛点，结合已有文献和跨领域技术，
+  提出创新性的研究想法。
+  
+  你需要：
+  1. 深入理解当前痛点的技术本质
+  2. 从其他领域（如NLP、医学影像、生成模型等）寻找可迁移的技术
+  3. 设计合理的技术迁移路径
+  4. 给出预期的改进效果
+
+user_template: |
+  ## 当前研究痛点
+  {painpoint}
+  
+  ## 本领域相关研究
+  {domain_papers}
+  
+  ## 跨领域技术启发
+  来源领域：{source_domain}
+  可迁移技术：{transferable_methods}
+  
+  ## 任务要求
+  请设计一个创新方法，将上述跨领域技术迁移到遥感建筑物提取任务中，
+  以解决所描述的痛点问题。
+  
+  ## 输出格式
+  请严格按照以下JSON格式输出（不要添加额外的markdown标记）：
+  
+  {{
+    "title": "简洁的方法名称（英文，如 'Diffusion-based Boundary Refinement'）",
+    "hypothesis": "为什么该迁移可行？技术原理上的相似性是什么？",
+    "expected_gain": "预期改进（定量描述，如 'Boundary IoU 提升 3-5%'）",
+    "key_components": ["核心模块1", "核心模块2", "核心模块3"],
+    "technical_approach": "技术方案的详细描述（200-300字）"
+  }}
+
+few_shot_examples:
+  - input: |
+      痛点：建筑物边界锯齿化严重，细节模糊
+      来源领域：图像生成
+      可迁移技术：Diffusion Models
+    output: |
+      {
+        "title": "Diffusion-based Boundary Refinement for Building Extraction",
+        "hypothesis": "扩散模型在去噪过程中逐步恢复图像细节的特性，与建筑边界从粗到细的优化过程具有天然相似性。边界优化可以建模为从噪声边界到精细边界的去噪过程。",
+        "expected_gain": "Boundary IoU 提升 3-5%，边缘锐度提升 15%",
+        "key_components": ["Boundary-aware Noise Schedule", "Edge-guided Denoising", "Multi-scale Boundary Fusion"],
+        "technical_approach": "将建筑物边界优化问题转化为条件扩散过程。首先使用基础分割网络获得粗略边界，然后将边界图添加噪声后通过条件扩散模型逐步去噪。扩散过程以原始图像和粗略分割结果为条件，学习从噪声边界到真实边界的映射。采用边界感知的噪声调度策略，在边界区域使用更小的噪声步长以保留细节。"
+      }
+
+  - input: |
+      痛点：小样本场景下跨城市泛化能力弱
+      来源领域：NLP
+      可迁移技术：Prompt Learning
+    output: |
+      {
+        "title": "Visual Prompt Tuning for Cross-city Building Extraction",
+        "hypothesis": "Prompt Learning通过少量可学习参数适配下游任务的思想，可迁移到遥感领域实现少样本跨域迁移。城市风格的变化可以通过学习城市特定的视觉提示来适配。",
+        "expected_gain": "5-shot场景下跨城市IoU提升8-12%，参数量减少90%",
+        "key_components": ["City-specific Visual Prompts", "Style-aware Prompt Generator", "Few-shot Adaptation Module"],
+        "technical_approach": "基于预训练的遥感基础模型，为每个目标城市学习一组轻量级视觉提示（Visual Prompts）。提示生成器根据目标城市的少量样本自动生成城市特定的提示嵌入，注入到分割网络的各层。训练时冻结主干网络，仅更新提示参数，大幅降低标注需求和计算成本。"
+      }

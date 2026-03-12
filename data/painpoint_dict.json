@@ -1,0 +1,173 @@
+{
+  "pain_points": [
+    {
+      "id": "pp_001",
+      "category": "data",
+      "description": "标注成本高昂，高质量的建筑物标注需要专业知识和大量人工",
+      "severity": 5,
+      "frequency": 45,
+      "keywords": [
+        "annotation",
+        "labeling",
+        "cost",
+        "manual"
+      ],
+      "source_papers": []
+    },
+    {
+      "id": "pp_002",
+      "category": "data",
+      "description": "跨城市/跨区域泛化能力弱，模型在新城市场景下性能大幅下降",
+      "severity": 5,
+      "frequency": 42,
+      "keywords": [
+        "generalization",
+        "cross-domain",
+        "transfer",
+        "domain shift"
+      ],
+      "source_papers": []
+    },
+    {
+      "id": "pp_003",
+      "category": "data",
+      "description": "小样本学习困难，新场景下仅有少量标注样本时模型难以收敛",
+      "severity": 4,
+      "frequency": 35,
+      "keywords": [
+        "few-shot",
+        "low-shot",
+        "limited data",
+        "small sample"
+      ],
+      "source_papers": []
+    },
+    {
+      "id": "pp_004",
+      "category": "data",
+      "description": "类别不平衡严重，建筑物像素占比通常远小于背景",
+      "severity": 3,
+      "frequency": 28,
+      "keywords": [
+        "class imbalance",
+        "background",
+        "foreground",
+        "ratio"
+      ],
+      "source_papers": []
+    },
+    {
+      "id": "pp_005",
+      "category": "model",
+      "description": "建筑物边界模糊、锯齿化严重，细节难以精确分割",
+      "severity": 5,
+      "frequency": 48,
+      "keywords": [
+        "boundary",
+        "edge",
+        "jagged",
+        "blurry",
+        "detail"
+      ],
+      "source_papers": []
+    },
+    {
+      "id": "pp_006",
+      "category": "model",
+      "description": "小型建筑物容易漏检，远距离或低分辨率图像中的小目标识别困难",
+      "severity": 4,
+      "frequency": 38,
+      "keywords": [
+        "small object",
+        "miss detection",
+        "tiny building",
+        "resolution"
+      ],
+      "source_papers": []
+    },
+    {
+      "id": "pp_007",
+      "category": "model",
+      "description": "密集建筑物粘连，相邻建筑物边界难以区分",
+      "severity": 4,
+      "frequency": 36,
+      "keywords": [
+        "dense",
+        "crowded",
+        "adhesion",
+        "separation",
+        "instance"
+      ],
+      "source_papers": []
+    },
+    {
+      "id": "pp_008",
+      "category": "model",
+      "description": "模型计算效率低，难以在边缘设备或大规模场景下实时应用",
+      "severity": 3,
+      "frequency": 25,
+      "keywords": [
+        "efficiency",
+        "speed",
+        "real-time",
+        "computation",
+        "edge device"
+      ],
+      "source_papers": []
+    },
+    {
+      "id": "pp_009",
+      "category": "task",
+      "description": "高层建筑阴影遮挡，阴影导致建筑物边界误判",
+      "severity": 4,
+      "frequency": 32,
+      "keywords": [
+        "shadow",
+        "occlusion",
+        "tall building",
+        "high-rise"
+      ],
+      "source_papers": []
+    },
+    {
+      "id": "pp_010",
+      "category": "task",
+      "description": "不规则形状建筑物识别困难，非矩形建筑的轮廓提取不准确",
+      "severity": 4,
+      "frequency": 30,
+      "keywords": [
+        "irregular shape",
+        "non-rectangular",
+        "complex geometry"
+      ],
+      "source_papers": []
+    },
+    {
+      "id": "pp_011",
+      "category": "task",
+      "description": "屋顶材质多样性导致纹理特征不一致，影响识别准确率",
+      "severity": 3,
+      "frequency": 24,
+      "keywords": [
+        "roof material",
+        "texture",
+        "diversity",
+        "appearance"
+      ],
+      "source_papers": []
+    },
+    {
+      "id": "pp_012",
+      "category": "task",
+      "description": "非正射影像中的几何畸变，重投影导致建筑物形变",
+      "severity": 3,
+      "frequency": 20,
+      "keywords": [
+        "orthorectification",
+        "geometric distortion",
+        "projection"
+      ],
+      "source_papers": []
+    }
+  ]
+}
