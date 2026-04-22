@@ -1,10 +1,10 @@
 [tool.poetry]
-name = "fars"
+name = "ideaspark"
 version = "0.1.0"
-description = "Framework for Automated Research in Sensing - Building Extraction Ideation Agent"
-authors = ["FARS Team"]
+description = "AI-assisted remote sensing deep learning research ideation and experiment planning system"
+authors = ["IdeaSpark Team"]
 readme = "README.md"
-packages = [{include = "fars", from = "src"}]
+packages = [{include = "ideaspark", from = "src"}]
 
 [tool.poetry.dependencies]
 python = "^3.11"
@@ -16,7 +16,7 @@ sentence-transformers = ">=3.0"
 httpx = ">=0.27"
 pydantic = ">=2.0"
 pydantic-settings = ">=2.0"
-jinja2 = ">=3.1"
+
 pyyaml = ">=6.0"
 python-dotenv = ">=1.0"
 tenacity = ">=8.2"
@@ -33,8 +33,8 @@ mypy = "^1.8"
 pyinstaller = ">=6.0"
 
 [tool.poetry.scripts]
-fars = "fars.__main__:app"
-fars-gui = "fars.gui.app:main"
+ideaspark = "ideaspark.__main__:app"
+ideaspark-gui = "ideaspark.gui.app:main"
 
 [build-system]
 requires = ["poetry-core"]

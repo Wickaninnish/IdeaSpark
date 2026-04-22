@@ -1,4 +1,4 @@
-# FARS 依赖包 (适用于 pip/conda 环境)
+# IdeaSpark 依赖包 (适用于 pip/conda 环境)
 # 使用方法: pip install -r requirements.txt
 
 langgraph>=0.2.0,<1.0.0
@@ -9,7 +9,7 @@ sentence-transformers>=3.0.0
 httpx>=0.27.0
 pydantic>=2.0.0
 pydantic-settings>=2.0.0
-jinja2>=3.1.0
+
 pyyaml>=6.0.0
 python-dotenv>=1.0.0
 tenacity>=8.2.0

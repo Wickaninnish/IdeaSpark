@@ -30,9 +30,16 @@ ENV/
 .env
 .env.local
 
+# 敏感文件
+*.key
+secrets/
+
 # IDE
 .vscode/
 .idea/
+.trae/
+.qoder/
+.nicegui/
 *.swp
 *.swo
 *~
@@ -40,13 +47,24 @@ ENV/
 # Project specific
 data/vectordb/
 data/checkpoints/
-data/papers/*.pdf
-.nicegui/storage-*.json
+data/papers/
+data/references/
+data/survey_insights/
 logs/
 *.log
 
-# PyInstaller
-*.spec
+# 历史实验数据
+experiments/
+
+# 文档目录（非必要）
+docs/
+
+# 运行时生成的数据文件
+data/disciplines.json
+data/painpoint_dict.json
+
+# PyInstaller 临时文件（spec 文件保留用于打包）
+build/
 
 # Unit test / coverage reports
 htmlcov/

@@ -1,15 +1,15 @@
 #!/bin/bash
-# FARS GUI Build Script for Linux/macOS
-# This script builds the FARS GUI application into a standalone executable
+# IdeaSpark GUI Build Script for Linux/macOS
+# This script builds the IdeaSpark GUI application into a standalone executable
 
 echo "========================================"
-echo "FARS GUI Build Script"
+echo "IdeaSpark GUI Build Script"
 echo "========================================"
 echo
 
 # Check if we're in the right directory
-if [ ! -f "fars.spec" ]; then
-    echo "Error: fars.spec not found. Please run this script from the project root."
+if [ ! -f "ideaspark.spec" ]; then
+    echo "Error: ideaspark.spec not found. Please run this script from the project root."
     exit 1
 fi
 
@@ -37,8 +37,8 @@ rm -rf build dist
 
 # Run PyInstaller
 echo
-echo "Building FARS GUI..."
-pyinstaller --clean --noconfirm fars.spec
+echo "Building IdeaSpark GUI..."
+pyinstaller --clean --noconfirm ideaspark.spec
 
 if [ $? -ne 0 ]; then
     echo
@@ -49,19 +49,19 @@ fi
 # Copy additional files to dist
 echo
 echo "Copying additional files..."
-mkdir -p dist/FARS/data
-[ -f "data/painpoint_dict.json" ] && cp "data/painpoint_dict.json" "dist/FARS/data/"
-[ -f ".env.example" ] && cp ".env.example" "dist/FARS/.env.example"
+mkdir -p dist/IdeaSpark/data
+[ -f "data/painpoint_dict.json" ] && cp "data/painpoint_dict.json" "dist/IdeaSpark/data/"
+[ -f ".env.example" ] && cp ".env.example" "dist/IdeaSpark/.env.example"
 
 # Create a README for the distribution
-cat > "dist/FARS/README.txt" << EOF
-FARS - Framework for Automated Research in Sensing
+cat > "dist/IdeaSpark/README.txt" << EOF
+IdeaSpark - AI-assisted Research Ideation System
 ==================================================
 
 Quick Start:
 1. Copy .env.example to .env
 2. Edit .env and add your API keys
-3. Run ./FARS
+3. Run ./IdeaSpark
 
 Data Storage:
 - All data is stored in the 'data' folder next to the executable
@@ -73,5 +73,5 @@ EOF
 echo
 echo "========================================"
 echo "Build completed successfully!"
-echo "Output: dist/FARS/FARS"
+echo "Output: dist/IdeaSpark/IdeaSpark"
 echo "========================================"

@@ -1,4 +1,4 @@
-"""Simple validation script for FARS installation."""
+"""Simple validation script for IdeaSpark installation."""
 
 import sys
 
@@ -9,49 +9,49 @@ def check_imports():
     
     # Core modules
     try:
-        from fars.config.settings import get_settings
+        from ideaspark.config.settings import get_settings
         print("[OK] Config module")
     except Exception as e:
         errors.append(f"Config: {e}")
     
     try:
-        from fars.models import IdeaProposal, ReviewResult
+        from ideaspark.models import IdeaProposal, ReviewResult
         print("[OK] Models module")
     except Exception as e:
         errors.append(f"Models: {e}")
     
     try:
-        from fars.llm.base import BaseLLM, Message
+        from ideaspark.llm.base import BaseLLM, Message
         print("[OK] LLM base module")
     except Exception as e:
         errors.append(f"LLM base: {e}")
     
     try:
-        from fars.knowledge.painpoint_dict import PainPointDict
+        from ideaspark.knowledge.painpoint_dict import PainPointDict
         print("[OK] Pain point dict module")
     except Exception as e:
         errors.append(f"Pain point dict: {e}")
     
     try:
-        from fars.tools.tech_transfer import TechTransferLibrary
+        from ideaspark.tools.tech_transfer import TechTransferLibrary
         print("[OK] Tech transfer module")
     except Exception as e:
         errors.append(f"Tech transfer: {e}")
     
     try:
-        from fars.agents.base_agent import BaseAgent
+        from ideaspark.agents.base_agent import BaseAgent
         print("[OK] Base agent module")
     except Exception as e:
         errors.append(f"Base agent: {e}")
     
     try:
-        from fars.graph.state import ResearchState, create_initial_state
+        from ideaspark.graph.state import ResearchState, create_initial_state
         print("[OK] Graph state module")
     except Exception as e:
         errors.append(f"Graph state: {e}")
     
     try:
-        from fars.output.proposal_gen import ProposalGenerator
+        from ideaspark.output.proposal_gen import ProposalGenerator
         print("[OK] Proposal generator module")
     except Exception as e:
         errors.append(f"Proposal generator: {e}")
@@ -61,7 +61,7 @@ def check_imports():
 
 def check_painpoint_dict():
     """Check pain point dictionary initialization."""
-    from fars.knowledge.painpoint_dict import PainPointDict
+    from ideaspark.knowledge.painpoint_dict import PainPointDict
     
     ppd = PainPointDict()
     stats = ppd.get_stats()
@@ -75,7 +75,7 @@ def check_painpoint_dict():
 
 def check_tech_transfer():
     """Check tech transfer library."""
-    from fars.tools.tech_transfer import TechTransferLibrary
+    from ideaspark.tools.tech_transfer import TechTransferLibrary
     
     lib = TechTransferLibrary()
     patterns = lib.get_all_patterns()
@@ -90,7 +90,7 @@ def check_tech_transfer():
 
 def check_initial_state():
     """Check state initialization."""
-    from fars.graph.state import create_initial_state
+    from ideaspark.graph.state import create_initial_state
     
     state = create_initial_state(
         research_domain="Test Domain",
@@ -109,7 +109,7 @@ def check_initial_state():
 def main():
     """Run all validation checks."""
     print("=" * 50)
-    print("FARS Installation Validation")
+    print("IdeaSpark Installation Validation")
     print("=" * 50)
     print()
     

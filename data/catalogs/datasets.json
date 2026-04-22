@@ -1,0 +1,121 @@
+{
+  "datasets": [
+    {
+      "name": "LEVIR-CD",
+      "type": "change_detection",
+      "description": "大规模建筑物变化检测数据集，包含637对多时相遥感影像",
+      "resolution": "0.5m",
+      "images": 637,
+      "year": 2020
+    },
+    {
+      "name": "SpaceNet",
+      "type": "building_detection",
+      "description": "超大规模建筑物检测数据集系列（SpaceNet 1-7），涵盖全球多城市",
+      "resolution": "0.3-2.0m",
+      "images": 160000,
+      "year": 2017
+    },
+    {
+      "name": "xView",
+      "type": "object_detection",
+      "description": "极高分辨率多类别目标检测数据集，包含60类卫星影像目标",
+      "resolution": "0.3m",
+      "images": 1127,
+      "classes": 60,
+      "year": 2018
+    },
+    {
+      "name": "DOTA",
+      "type": "oriented_object_detection",
+      "description": "大规模方向目标检测数据集(DOTA v1.0/1.5/2.0)，包含旋转框标注",
+      "resolution": "variable",
+      "classes": 15,
+      "year": 2018,
+      "variants": ["DOTA v1.0", "DOTA v1.5", "DOTA v2.0"]
+    },
+    {
+      "name": "LoveDA",
+      "type": "semantic_segmentation",
+      "description": "跨域语义分割数据集，包含Urban和Rural两个域，用于评测域适应能力",
+      "resolution": "0.3m",
+      "images": 5936,
+      "classes": 7,
+      "year": 2021
+    },
+    {
+      "name": "WHU Building Dataset",
+      "type": "building_extraction",
+      "description": "武汉大学建筑物提取数据集，包含航空影像和卫星影像两个子集",
+      "resolution": "0.3m (aerial) / 2.7m (satellite)",
+      "images": 8189,
+      "year": 2019
+    },
+    {
+      "name": "Inria Aerial Image Labeling",
+      "type": "building_segmentation",
+      "description": "城市场景建筑物语义分割数据集，覆盖多个城市5000x5000像素影像",
+      "resolution": "0.3m",
+      "images": 360,
+      "year": 2017
+    },
+    {
+      "name": "ISPRS Vaihingen/Potsdam",
+      "type": "semantic_segmentation",
+      "description": "ISPRS标准城市场景语义分割benchmark，包含6类地物标注",
+      "resolution": "0.05m (Vaihingen) / 0.05m (Potsdam)",
+      "classes": 6,
+      "year": 2014
+    },
+    {
+      "name": "S2Looking",
+      "type": "change_detection",
+      "description": "基于Sentinel-2多时相遥感数据的变化检测数据集，覆盖全球多地区",
+      "resolution": "10m",
+      "images": 5016,
+      "year": 2022
+    },
+    {
+      "name": "OpenSatMap",
+      "type": "fine_grained_mapping",
+      "description": "2024年发布的细粒度高分辨率卫星数据集，用于大规模地图构建",
+      "resolution": "0.5m",
+      "coverage": "15000+ km²",
+      "year": 2024
+    },
+    {
+      "name": "Massachusetts Buildings",
+      "type": "building_extraction",
+      "description": "波士顿地区建筑物提取数据集，经典benchmark之一",
+      "resolution": "1m",
+      "images": 151,
+      "year": 2013
+    },
+    {
+      "name": "LEVIR-CD+",
+      "type": "change_detection",
+      "description": "LEVIR-CD扩展版本，包含多类别变化检测样本",
+      "resolution": "0.5m",
+      "images": 3805,
+      "classes": 7,
+      "year": 2022
+    },
+    {
+      "name": "iSAID",
+      "type": "instance_segmentation",
+      "description": "大规模遥感实例分割数据集，包含15类目标",
+      "resolution": "variable",
+      "images": 2806,
+      "classes": 15,
+      "year": 2019
+    },
+    {
+      "name": "DeepGlobe",
+      "type": "land_cover_classification",
+      "description": "DeepGlobe卫星挑战赛数据集，包含道路提取、建筑物检测和地物分类",
+      "resolution": "0.5m",
+      "images": 1146,
+      "year": 2018
+    }
+  ]
+}

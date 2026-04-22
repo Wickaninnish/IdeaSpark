@@ -1,225 +1,573 @@
-# FARS - Framework for Automated Research in Sensing
+# 🔬 IdeaSpark
 
-遥感建筑物提取领域的自动化研究系统，基于**迭代式多 Agent 协作**，覆盖从想法生成到论文写作的完整研究流程。
+> **AI 驱动的遥感深度学习研究创意引擎**
+>
+> 基于迭代式多 Agent 协作，自动生成研究想法、规划实验、生成代码脚手架
+
+[![Python 3.11+](https://img.shields.io/badge/python-3.11+-blue.svg)](https://www.python.org/downloads/)
+[![LangGraph](https://img.shields.io/badge/workflow-LangGraph-orange.svg)](https://github.com/langchain-ai/langgraph)
+[![DeepSeek](https://img.shields.io/badge/LLM-DeepSeek--R1-green.svg)](https://platform.deepseek.com/)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
+
+灵感致敬：[AI-Scientist](https://github.com/SakanaAI/AI-Scientist) · [AI-Researcher](https://github.com/eic-ut/AI-Researcher)
+
+---
+
+## 目录
+
+- [项目介绍](#项目介绍)
+- [快速开始](#快速开始)
+- [环境安装](#环境安装)
+- [API 配置](#api-配置)
+- [API 申请指南](#api-申请指南)
+- [使用指南](#使用指南)
+- [项目实现原理](#项目实现原理)
+- [项目结构](#项目结构)
+- [配置说明](#配置说明)
+- [内置资源](#内置资源)
+- [注意事项与常见问题](#注意事项与常见问题)
+
+---
+
+## 项目介绍
+
+### 这是什么？
+
+IdeaSpark 是一套**面向遥感建筑物提取领域**的 AI 辅助研究系统。如果你正在从事遥感深度学习研究，经常为"下一步做什么方向"犯愁，IdeaSpark 就是来帮你解决这个问题的。
+
+系统会自动：
+1. 从已知的遥感领域研究痛点中选择攻关方向
+2. 检索并分析最新相关论文（Semantic Scholar / Tavily）
+3. 借鉴 NLP、医学影像、生成模型等跨领域技术，**创造性地提出新研究想法**
+4. 多个 AI 评审 Agent 对想法进行新颖性检查、学术评审、代码可行性判断
+5. 自动生成完整的**实验方案、研究提案和 PyTorch 代码脚手架**
+6. 支持断点续传，工作流可以随时暂停和恢复
+
+### 核心特性
+
+| 特性 | 说明 |
+|------|------|
+| **多 Agent 协作** | 5 个专业 Agent 分工协作：构思 → 新颖性检查 → 学术评审 → 代码可行性 → 实验规划 |
+| **跨领域技术迁移** | 内置 20+ 种迁移模式，涵盖 NLP、医学影像、GNN、基础模型、SSM 等 |
+| **知识库驱动** | ChromaDB 向量数据库存储论文，语义检索最相关文献 |
+| **迭代优化** | 想法评分不达标时自动细化迭代，直到质量过关 |
+| **断点续传** | 工作流任意节点都可保存状态，随时恢复 |
+| **图形界面** | 内置 NiceGUI 网页 GUI，操作更直观 |
+| **动态知识更新** | 支持从最新综述论文自动提取并更新知识库 |
+
+### 解决的问题
+
+- 研究选题难：自动结合领域痛点和最新论文，生成有意义的研究方向
+- 想法缺新颖性：通过向量检索和 LLM 新颖性检查，避免重复他人工作
+- 从想法到实验跨度大：自动生成详细实验方案和可运行的代码脚手架
+- 跨领域知识壁垒：系统内置了从多个领域迁移到遥感的方法库
+
+### 目标用户
+
+- 遥感深度学习方向的研究生、科研人员
+- 正在寻找新研究方向的从业者
+- 希望了解 AI 辅助科研工作流的开发者
+
+---
 
 ## 快速开始
 
 ```bash
-# 1. 安装
-poetry install && poetry shell
-# 或: pip install -r requirements.txt && pip install -e .
+# 1. 克隆项目
+git clone https://github.com/Wickaninnish/IdeaSpark.git
+cd IdeaSpark
 
-# 2. 配置 API Key
+# 2. 安装依赖
+pip install -r requirements.txt
+pip install -e .
+
+# 3. 配置 API Key
 cp .env.example .env
-# 编辑 .env，填入 DEEPSEEK_API_KEY 和 TAVILY_API_KEY
+# 编辑 .env，填入 DEEPSEEK_API_KEY（必填）和 TAVILY_API_KEY（推荐）
 
-# 3. 初始化知识库（仅首次）
-fars init --limit 50
+# 4. 初始化知识库（首次运行必须）
+ideaspark init --limit 50
 
-# 4. 运行完整流程
-fars run --max-iterations 5              # 阶段一+二：构思→实验方案，然后暂停
-# ... 用户自行完成实验训练 ...
-fars upload-results experiments/<workdir>/results_template.json   # 阶段三：上传结果
-fars resume <workdir>                    # 阶段四：生成中英文论文
+# 5. 启动研究工作流
+ideaspark run --max-iterations 5
+
+# 或者启动图形界面
+python run_gui.py
 ```
 
-## 四阶段工作流
+---
 
-```
-┌───────────────────────────────────────────────────────────────────────────────────┐
-│  阶段一                    阶段二                阶段三        阶段四              │
-│  迭代构思                  实验规划              用户实验      论文生成+反思迭代   │
-│                                                                                   │
-│  ┌─────────┐              ┌─────────┐           ┌────────┐   ┌──────────┐        │
-│  │选择痛点 │──→ ... ──→  │生成方案 │──暂停──→  │完成实验│──→│生成论文  │        │
-│  │生成想法 │   迭代循环   │代码脚手架│  等待用户  │上传结果│   │质量评估  │        │
-│  │学术评审 │              │结果模板 │           └────────┘   └────┬─────┘        │
-│  └─────────┘              └─────────┘                ↑            │              │
-│       ↑                                             │            ↓              │
-│       └──── 评分不足，继续迭代                        │      ┌──────────┐        │
-│                                                     │      │实验不足？│        │
-│                                                     │      └────┬─────┘        │
-│                                                     │     是 ↙     ↘ 否        │
-│                                                     │   补充实验     完成       │
-│                                                     └────────┘                  │
-└───────────────────────────────────────────────────────────────────────────────────┘
-      fars run                                 fars upload-results   fars resume
-      (自动执行阶段一+二)                         (上传结果)         (生成论文)
-```
+## 环境安装
 
-### 阶段一+二：构思与规划（自动）
+### 系统要求
+
+- Python **3.11+**
+- 网络连接（用于 API 调用和论文检索）
+- 磁盘空间：至少 1GB（向量数据库和论文缓存）
+
+### 方式一：Pip 安装（推荐）
 
 ```bash
-fars run --max-iterations 5 --score-threshold 4.0
-```
+# 创建虚拟环境
+conda create -n ideaspark python=3.11 -y
+conda activate ideaspark
 
-系统自动执行：选择痛点 → 检索论文 → 生成想法 → 新颖性检查 → 学术评审 → 代码可行性 → 决策循环
-
-当想法通过评审后，自动生成实验方案并暂停，输出目录：
-
-```
-experiments/<timestamp>_<idea_id>/
-├── experiment_plan.md       # 详细实验方案（数据集、Baseline、训练配置、消融设计）
-├── model_scaffold.py        # PyTorch 模型代码框架
-├── proposal.md              # 研究提案
-└── results_template.json    # 结果模板（预填充 Baseline、指标、图表配置）
-```
-
-### 阶段三：用户实验（手动）
-
-1. 根据 `experiment_plan.md` 和 `model_scaffold.py` 完成实验
-2. 在 `results_template.json` 中填入实验数据和图表文件名：
-
-```json
-{
-  "metrics": {
-    "proposed_method": { "IoU": 92.5, "F1": 95.1, "Boundary_IoU": 78.3 },
-    "U-Net": { "IoU": 89.5, "F1": 93.2, "Boundary_IoU": 72.1 },
-    "DeepLabV3+": { "IoU": 90.2, "F1": 93.8, "Boundary_IoU": 74.5 }
-  },
-  "ablation_results": {
-    "A1: w/o Boundary Loss": { "IoU": 90.7, "Boundary_IoU": 73.5 },
-    "A2: Ours Full": { "IoU": 92.5, "Boundary_IoU": 78.3 }
-  },
-  "figures": {
-    "fig_architecture": { "filename": "figures/arch.pdf", "caption": "..." },
-    "fig_qualitative": { "filename": "figures/qual.pdf", "caption": "..." }
-  }
-}
-```
-
-3. 上传结果：
-
-```bash
-fars upload-results experiments/<workdir>/results_template.json
-```
-
-### 阶段四：论文生成 + 反思迭代（自动）
-
-```bash
-fars resume <workdir>
-```
-
-系统自动执行：解析结果 → 分节生成论文（2 轮迭代）→ **论文质量评估** → 翻译为中文
-
-**论文反思迭代**：系统会自动评估生成的论文质量，检查：
-- Baseline 对比是否充分（推荐 4+ 个）
-- 消融实验是否完整（覆盖所有关键组件）
-- 结果是否具有统计显著性
-
-如果发现实验不足，系统会自动生成补充实验方案，工作流暂停等待用户完成补充实验后继续。最多 2 轮反思迭代。
-
-最终输出：
-
-```
-experiments/<workdir>/
-├── paper.tex          # IEEE TGRS 格式英文论文（自动插入图表和表格）
-├── paper_cn.tex       # 中文 LaTeX 论文
-└── ...
-```
-
-## 核心功能
-
-| 功能 | 说明 |
-|------|------|
-| **知识库构建** | 自动从 Semantic Scholar / Tavily 检索论文，支持 PDF 解析 |
-| **技术迁移** | 15+ 种跨领域迁移模式（NLP、医学影像、生成模型、GNN、基础模型） |
-| **多智能体协作** | 5 个 Agent：构思、评审、可行性检查、实验规划、论文写作 |
-| **智能图表配置** | 自动生成 4 张论文图表的详细 caption（架构图、模块图、对比图、消融图） |
-| **中英双语输出** | 英文论文自动翻译为中文 LaTeX |
-| **论文反思迭代** | 自动评估论文质量，发现实验不足时生成补充方案（最多 2 轮） |
-| **人机交互** | 工作流暂停/恢复机制，支持断点续传 |
-
-## 技术栈
-
-| 组件 | 技术选型 |
-|------|----------|
-| LLM | DeepSeek-R1 |
-| 工作流编排 | LangGraph |
-| 向量数据库 | ChromaDB |
-| Embedding | all-MiniLM-L6-v2 |
-| 论文检索 | Tavily API / Semantic Scholar API |
-
-## 常用命令
-
-```bash
-fars init --limit 50                    # 初始化知识库
-fars run --max-iterations 5             # 启动工作流（阶段一+二）
-fars upload-results <path>              # 上传实验结果
-fars resume <workdir>                   # 恢复工作流（阶段四）
-fars status                             # 查看系统状态
-fars list-painpoints                    # 查看 12 个内置遥感痛点
-fars list-patterns                      # 查看 15+ 种技术迁移模式
-```
-
-## 环境配置
-
-### 环境要求
-
-- Python 3.11+
-- DeepSeek API Key
-- Tavily API Key（推荐）或 Semantic Scholar API Key
-
-### 安装
-
-**Poetry（推荐）**
-
-```bash
-poetry install
-poetry shell
-```
-
-**Conda/Pip**
-
-```bash
-conda create -n fars python=3.11 -y
-conda activate fars
+# 安装依赖
 pip install -r requirements.txt
 pip install -e .
 ```
 
-### 配置文件
+### 方式二：Poetry 安装
+
+```bash
+# 安装 Poetry（如未安装）
+pip install poetry
+
+# 安装项目依赖
+poetry install
+poetry shell
+```
+
+### 验证安装
+
+```bash
+ideaspark --help
+```
+
+看到帮助信息说明安装成功。
+
+---
+
+## API 配置
+
+复制配置模板文件：
 
 ```bash
 cp .env.example .env
 ```
 
-编辑 `.env`：
+用文本编辑器打开 `.env` 文件并填写以下内容：
 
 ```bash
-DEEPSEEK_API_KEY=your_deepseek_api_key
-TAVILY_API_KEY=your_tavily_api_key        # 推荐，免费 1000 请求/月
-PAPER_SEARCH_PROVIDER=auto                # auto/tavily/semantic_scholar
+# ============================================
+# 必填：DeepSeek API（核心 LLM）
+# ============================================
+DEEPSEEK_API_KEY=sk-xxxxxxxxxxxxxxxxxxxxxxxx
+DEEPSEEK_BASE_URL=https://api.deepseek.com/v1
+DEEPSEEK_MODEL=deepseek-reasoner
+
+# ============================================
+# 推荐填写：Tavily（论文搜索，免费 1000 次/月）
+# ============================================
+TAVILY_API_KEY=tvly-xxxxxxxxxxxxxxxxxxxxxxxx
+
+# ============================================
+# 可选：Semantic Scholar（不填则使用公共 API，有限速）
+# ============================================
+SEMANTIC_SCHOLAR_API_KEY=
+
+# ============================================
+# 论文搜索策略
+# auto     = 优先用 Tavily（若已配置），否则用 Semantic Scholar
+# tavily   = 只用 Tavily
+# semantic_scholar = 只用 Semantic Scholar
+# ============================================
+PAPER_SEARCH_PROVIDER=auto
+
+# ============================================
+# 数据库路径（一般不需要修改）
+# ============================================
+CHROMA_PERSIST_DIR=./data/vectordb
+EMBEDDING_MODEL=all-MiniLM-L6-v2
+
+# ============================================
+# 研究配置
+# ============================================
+RESEARCH_DOMAIN=遥感建筑物提取
+MAX_ITERATIONS=10
+SCORE_THRESHOLD=4.0
+
+# ============================================
+# 日志配置
+# ============================================
+LOG_LEVEL=INFO
+LOG_DIR=./logs
 ```
+
+### 配置优先级说明
+
+- `DEEPSEEK_API_KEY`：**必填**，没有这个什么都跑不了
+- `TAVILY_API_KEY`：**强烈推荐**，论文搜索效果更好，免费额度足够日常使用
+- `SEMANTIC_SCHOLAR_API_KEY`：可选，不填就用公共 API，速率限制约 100 请求/5分钟
+
+---
+
+## API 申请指南
+
+### DeepSeek API Key 申请
+
+DeepSeek 是整个系统的核心 LLM，**必须申请**。
+
+1. 访问 [DeepSeek 开放平台](https://platform.deepseek.com/)
+2. 点击右上角「注册」，使用邮箱或手机号注册账号
+3. 完成邮箱验证后登录
+4. 点击左侧菜单「API Keys」→「创建 API Key」
+5. 给 Key 起个名字（如 `ideaspark`），点击确定
+6. **复制生成的 Key**（只显示一次，务必保存）
+7. 将 Key 填入 `.env` 中的 `DEEPSEEK_API_KEY=` 后面
+
+> 💡 提示：DeepSeek 新用户有免费额度，`deepseek-reasoner` 模型效果最好，推理能力强。
+
+---
+
+### Tavily API Key 申请
+
+Tavily 提供论文和学术内容搜索，免费套餐每月 1000 次请求，日常研究够用。
+
+1. 访问 [Tavily 官网](https://tavily.com/)
+2. 点击「Get Started」或「Sign Up」注册账号
+3. 使用 Google 账号或邮箱注册（Google 账号最方便）
+4. 登录后进入 Dashboard
+5. 找到「API Keys」区域，复制已生成的 API Key（格式为 `tvly-xxx...`）
+6. 如未自动生成，点击「Generate API Key」
+7. 将 Key 填入 `.env` 中的 `TAVILY_API_KEY=` 后面
+
+> 💡 提示：免费套餐每月 1000 次搜索，基本满足使用需求。如果用量较大可升级付费套餐。
+
+---
+
+### Semantic Scholar API Key 申请（可选）
+
+不配置也能用，但配置后可以获得更高的请求速率限制。
+
+1. 访问 [Semantic Scholar API 页面](https://www.semanticscholar.org/product/api)
+2. 点击「Get Started」→「Request API Key」
+3. 填写表单：
+   - 姓名和邮箱
+   - 使用目的（如：Academic Research / AI Research Tool Development）
+   - 预计每天请求量
+4. 提交申请，等待邮件通知（通常 1-3 个工作日）
+5. 收到邮件后，Key 会直接附在邮件中
+6. 将 Key 填入 `.env` 中的 `SEMANTIC_SCHOLAR_API_KEY=` 后面
+
+> 💡 提示：不申请也没关系，系统会使用公共 API，只是有速率限制。如果遇到 429 错误，稍等几分钟重试即可。
+
+---
+
+## 使用指南
+
+### 命令行界面
+
+```bash
+# 初始化知识库（首次运行必须执行）
+ideaspark init --limit 50
+
+# 启动研究工作流
+ideaspark run
+ideaspark run --max-iterations 5          # 最多迭代 5 次
+ideaspark run --score-threshold 4.0       # 最低评分阈值 4.0/5.0
+
+# 上传实验结果（完成实际实验后）
+ideaspark upload-results experiments/<工作目录>/results_template.json
+
+# 查看系统状态
+ideaspark status
+
+# 查看内置遥感痛点列表
+ideaspark list-painpoints
+
+# 查看技术迁移模式
+ideaspark list-patterns
+
+# 从综述论文更新知识库
+ideaspark update-knowledge --limit 10
+```
+
+### 图形界面
+
+```bash
+python run_gui.py
+```
+
+浏览器会自动打开 `http://localhost:8080`，界面包含：
+- **首页**：输入研究方向，配置参数
+- **进度页**：实时查看工作流执行进度
+- **结果页**：浏览和下载研究产出
+- **设置页**：在界面中直接配置 API Key 等参数
+
+### 完整研究流程
+
+```
+阶段一：AI 构思（自动）
+  └── 选择痛点 → 检索论文 → 生成想法 → 新颖性检查 → 学术评审
+       └── [若评分不足] → 细化想法 → 重新评审
+       └── [若评分达标] → 代码可行性检查 → 决策
+            ├── [继续迭代] → 选择新痛点...
+            └── [确认想法] → 进入阶段二
+
+阶段二：实验规划（自动）
+  └── 规划实验 → 生成研究提案 → 生成代码脚手架
+
+阶段三：用户实验（手动）
+  └── 按照 experiment_plan.md 做实验
+      └── 填写 results_template.json 中的实验数据
+          └── ideaspark upload-results <path>
+
+输出文件：
+experiments/<timestamp>_<idea_id>/
+├── proposal.md             # 研究提案（中英文）
+├── experiment_plan.md      # 详细实验方案
+├── experiment_plan.json    # 实验配置（JSON格式）
+├── model_scaffold.py       # PyTorch 模型代码框架
+├── results_template.json   # 实验结果填写模板
+└── workflow_logs.txt       # 执行日志
+```
+
+---
+
+## 项目实现原理
+
+### 整体架构
+
+IdeaSpark 采用 **LangGraph 状态机工作流** + **多 Agent 分工** 的架构，所有 Agent 共享一个 `ResearchState`（研究状态对象），通过节点（Node）和边（Edge）定义执行顺序和条件跳转。
+
+```
+用户输入
+   │
+   ▼
+[LangGraph 工作流]
+   │
+   ├─ select_painpoint      ← 从 12 个遥感痛点中智能选择
+   ├─ retrieve_papers        ← 检索相关论文，存入向量库
+   ├─ generate_idea          ← IdeationAgent 生成研究想法
+   ├─ check_novelty          ← 与向量库中的论文做相似度比对
+   ├─ review_idea            ← ReviewerAgent 学术质量评审
+   ├─ refine_idea ──────────┐  ← 评分不足时细化（最多3轮）
+   │   └──────────────────►│
+   ├─ check_code_feasibility ← CodeCheckerAgent 技术可行性
+   ├─ decide_next_action    ← 是否继续迭代 or 进入规划阶段
+   ├─ finalize_idea          ← 确认最终想法
+   ├─ plan_experiment        ← PlanningAgent 规划详细实验
+   ├─ generate_proposal      ← 生成研究提案 Markdown
+   ├─ generate_scaffold      ← 生成 PyTorch 代码脚手架
+   ├─ run_experiment         ← 准备实验环境
+   ├─ wait_for_user          ← 等待用户完成实际实验
+   ├─ validate_results       ← 验证实验结果格式
+   └─ parse_results          ← 解析并整理实验数据
+```
+
+### 多 Agent 协作机制
+
+系统设计了 5 个专业化 Agent，各司其职：
+
+| Agent | 文件 | 职责 |
+|-------|------|------|
+| **IdeationAgent** | `agents/ideation_agent.py` | 结合领域痛点、相关论文、跨领域迁移模式，用 DeepSeek 生成创新研究想法 |
+| **ReviewerAgent** | `agents/reviewer_agent.py` | 从新颖性、可行性、影响力、技术深度 4 个维度对想法打分（1-5分） |
+| **CodeCheckerAgent** | `agents/code_checker_agent.py` | 评估想法在代码层面的可实现性，给出技术风险评估 |
+| **PlanningAgent** | `agents/planning_agent.py` | 根据确认的想法，生成完整的实验方案、基线对比方案、评估指标 |
+| **BaseAgent** | `agents/base_agent.py` | 所有 Agent 的基类，封装 LLM 调用、重试逻辑、响应解析 |
+
+### LangGraph 工作流设计
+
+工作流的核心是**条件边（Conditional Edges）**，决定流程走向：
+
+- `should_refine_or_proceed`：评审评分 ≥ 阈值时继续，否则触发 `refine_idea` 循环
+- `should_continue_iteration`：综合评分、迭代次数、新颖性分数决定是再迭代还是确认想法
+- `route_experiment_type`：纯理论想法直接结束，需要代码实验的继续走实验流程
+- `route_user_completed`：轮询用户是否上传了实验结果
+
+状态对象 `ResearchState` 贯穿整个工作流，记录每个阶段的中间产出，支持序列化为 JSON 做断点续传。
+
+### 知识库架构
+
+```
+ChromaDB 向量数据库
+   │
+   ├── Paper Embeddings（论文摘要的向量表示）
+   │     └── 使用 all-MiniLM-L6-v2 模型生成 384 维向量
+   │
+   └── 检索流程
+         ├── 1. 将查询文本向量化
+         ├── 2. 余弦相似度搜索 Top-K 论文
+         └── 3. 返回最相关文献供 Agent 参考
+```
+
+论文来源：
+- **Semantic Scholar API**：学术论文检索，支持年份过滤、引用量排序
+- **Tavily Search**：网页搜索，能找到最新预印本和技术博客
+- **综述论文提取**：系统会识别高引用综述论文，用 LLM 提取结构化领域知识
+
+### 技术迁移库
+
+内置 **20+ 种跨领域技术迁移模式**，每种模式包含：
+- 来源领域（如 NLP、医学影像、生成模型）
+- 技术方法（如 Transformer、U-Net、Diffusion）
+- 适用痛点关键词
+- 在遥感场景的应用示例
+- 核心迁移洞察
+
+IdeationAgent 在生成想法时，会智能匹配当前痛点对应的迁移模式，同时支持 LLM 动态生成新迁移方案。
+
+### 核心评分机制
+
+`ReviewerAgent` 从 4 个维度评分，满分 5 分：
+
+- **新颖性（Novelty）**：与现有工作的差异程度
+- **可行性（Feasibility）**：实现难度和资源需求
+- **影响力（Impact）**：对领域的潜在贡献
+- **技术深度（Technical Depth）**：方法论的深度和创新性
+
+综合评分 ≥ `SCORE_THRESHOLD`（默认 4.0）才会进入实验规划阶段。
+
+---
 
 ## 项目结构
 
 ```
-src/fars/
-├── agents/                  # 5 个智能体（构思、评审、可行性、规划、写作）
-├── graph/                   # LangGraph 工作流定义
-├── knowledge/               # 知识库（向量存储、痛点词典、爬虫）
-├── llm/                     # DeepSeek 客户端
-├── output/                  # 输出生成（提案、代码框架、LaTeX 模板）
-├── tools/                   # 工具（论文检索、技术迁移库、结果解析）
-├── pipeline/                # 流程编排与检查点管理
-└── __main__.py              # CLI 入口
+IdeaSpark/
+├── src/ideaspark/              # 核心源码
+│   ├── agents/                 # AI Agent 定义
+│   │   ├── base_agent.py       # Agent 基类（LLM 调用封装、重试机制）
+│   │   ├── ideation_agent.py   # 研究想法生成 Agent
+│   │   ├── reviewer_agent.py   # 学术评审 Agent
+│   │   ├── code_checker_agent.py # 代码可行性检查 Agent
+│   │   └── planning_agent.py   # 实验规划 Agent
+│   ├── graph/                  # LangGraph 工作流
+│   │   ├── workflow.py         # 工作流图定义与编译
+│   │   ├── nodes.py            # 所有工作流节点实现
+│   │   ├── edges.py            # 条件边逻辑（流程跳转判断）
+│   │   └── state.py            # ResearchState 状态定义
+│   ├── knowledge/              # 知识库模块
+│   │   ├── vectorstore.py      # ChromaDB 向量存储
+│   │   ├── crawler.py          # 论文爬取与索引
+│   │   ├── survey_extractor.py # 综述论文知识提取
+│   │   ├── knowledge_updater.py # 知识库增量更新
+│   │   └── painpoint_dict.py   # 遥感痛点字典
+│   ├── tools/                  # 外部工具集成
+│   │   ├── semantic_scholar.py # Semantic Scholar API 客户端
+│   │   ├── tavily_search.py    # Tavily 搜索客户端
+│   │   ├── novelty_checker.py  # 新颖性检查（向量相似度）
+│   │   ├── tech_transfer.py    # 技术迁移模式库（20+ 种）
+│   │   └── result_parser.py    # 实验结果解析
+│   ├── llm/                    # LLM 客户端
+│   │   ├── base.py             # LLM 基类与消息类型定义
+│   │   ├── deepseek.py         # DeepSeek API 客户端
+│   │   └── router.py           # LLM 路由（按任务类型选择模型）
+│   ├── gui/                    # NiceGUI 图形界面
+│   │   ├── app.py              # GUI 主入口（路由配置）
+│   │   ├── state.py            # GUI 应用状态管理
+│   │   ├── design_system.py    # 设计系统（颜色、字体）
+│   │   └── pages/              # 各页面实现
+│   │       ├── home.py         # 首页（研究方向输入）
+│   │       ├── progress.py     # 进度页（实时进度展示）
+│   │       ├── results.py      # 结果页（产出文件浏览）
+│   │       └── settings.py     # 设置页（API Key 配置）
+│   ├── pipeline/               # 流水线编排
+│   │   ├── orchestrator.py     # 主编排器（启动/恢复工作流）
+│   │   └── checkpoint_manager.py # 断点状态保存与恢复
+│   ├── config/                 # 配置管理
+│   │   ├── settings.py         # 环境变量加载与默认值
+│   │   └── disciplines.py      # 学科领域配置
+│   ├── output/                 # 输出生成
+│   │   └── code_scaffold.py    # PyTorch 代码脚手架生成
+│   └── models.py               # 数据模型（Paper、Idea、Review 等）
+│
+├── data/                       # 数据目录
+│   ├── vectordb/               # ChromaDB 向量数据库（自动生成）
+│   ├── papers/                 # 论文元数据缓存（自动生成）
+│   ├── checkpoints/            # 工作流断点文件
+│   ├── catalogs/               # 基线方法和数据集目录
+│   │   ├── baselines.json      # 内置基线方法列表
+│   │   └── datasets.json       # 内置数据集列表
+│   └── painpoint_dict.json     # 遥感研究痛点字典
+│
+├── experiments/                # 实验产出（自动生成）
+│   └── <timestamp>_<idea_id>/  # 每次运行的独立输出目录
+│       ├── proposal.md         # 研究提案
+│       ├── experiment_plan.md  # 实验方案
+│       ├── model_scaffold.py   # 代码脚手架
+│       └── results_template.json # 实验结果模板
+│
+├── scripts/
+│   ├── build.ps1               # Windows 打包脚本（PyInstaller）
+│   └── build.sh                # Linux/macOS 打包脚本
+│
+├── run_gui.py                  # GUI 启动入口
+├── pyproject.toml              # 项目配置与依赖声明
+├── requirements.txt            # pip 依赖列表
+├── .env.example                # 环境变量配置模板
+└── ideaspark.spec              # PyInstaller 打包配置
 ```
+
+---
+
+## 配置说明
+
+### 关键参数详解
+
+| 参数 | 默认值 | 说明 |
+|------|--------|------|
+| `MAX_ITERATIONS` | `10` | 构思迭代上限，越大越容易找到高分想法，但耗时更长 |
+| `SCORE_THRESHOLD` | `4.0` | 想法通过的最低评分（1-5分），建议 3.5-4.5 |
+| `DEEPSEEK_MODEL` | `deepseek-reasoner` | 使用的模型，`deepseek-reasoner` 推理最强，`deepseek-chat` 更快更便宜 |
+| `PAPER_SEARCH_PROVIDER` | `auto` | 论文搜索来源，`auto` 模式会自动选最优 |
+| `EMBEDDING_MODEL` | `all-MiniLM-L6-v2` | 向量嵌入模型，首次运行会自动下载（约 80MB） |
+| `RESEARCH_DOMAIN` | `遥感建筑物提取` | 研究领域描述，影响论文检索和想法生成的方向 |
+
+### 调整评分阈值
+
+如果系统经常无法生成满意的想法（迭代次数用完），可以适当降低评分阈值：
+
+```bash
+# 降低到 3.5，更容易通过
+ideaspark run --score-threshold 3.5
+
+# 或在 .env 中永久修改
+SCORE_THRESHOLD=3.5
+```
+
+### 控制 API 成本
+
+每次完整工作流调用 LLM 约 10-30 次（取决于迭代次数）。降低成本的方法：
+
+```bash
+# 减少最大迭代次数
+ideaspark run --max-iterations 3
+
+# 在 .env 中改用更便宜的模型（推理能力稍弱）
+DEEPSEEK_MODEL=deepseek-chat
+```
+
+---
 
 ## 内置资源
 
-**技术迁移模式**
+### 遥感研究痛点（12 个）
 
-| 来源领域 | 迁移技术 |
+系统内置了遥感建筑物提取领域的 12 个核心研究痛点，包括：
+边界精度不足、小目标漏检、多尺度特征融合、跨域泛化、多模态数据融合、标注成本、实时处理效率、变化检测、不规则形状处理等。
+
+查看完整列表：
+```bash
+ideaspark list-painpoints
+```
+
+### 技术迁移模式（20+）
+
+| 来源领域 | 代表技术 |
 |----------|----------|
-| NLP | Transformer 自注意力、Prompt Learning、掩码预训练 |
-| 医学影像 | U-Net、Attention U-Net、边界感知损失 |
+| 自然语言处理 | Transformer、Prompt Learning、Masked Pre-training |
+| 医学影像分析 | U-Net、Attention U-Net、Boundary-aware Loss |
 | 生成模型 | Diffusion Models、GAN Refinement、VAE |
-| 视频理解 | 时序注意力、光流引导 |
-| GNN | 图神经网络、图注意力 |
+| 视频理解 | Temporal Attention、Optical Flow |
+| 图神经网络 | GNN、Graph Attention Networks |
 | 基础模型 | SAM、CLIP、Mamba/SSM |
+| 对比学习 | Temporal Contrastive Learning |
+| 知识蒸馏 | Knowledge Distillation for Edge Deployment |
+| 主动学习 | Active Learning for Annotation |
 
-**遥感数据集**
+### 内置数据集
 
 | 数据集 | 分辨率 | 来源 |
 |--------|--------|------|
@@ -230,6 +578,98 @@ src/fars/
 | LoveDA | 0.3m | 卫星/航空 |
 | AIRS | 0.075m | 航空 |
 
+---
+
+## 注意事项与常见问题
+
+### 首次运行必须初始化知识库
+
+```bash
+ideaspark init --limit 50
+```
+
+不执行这一步，系统没有论文可以检索，想法生成质量会大幅下降。
+
+### 嵌入模型首次下载较慢
+
+`all-MiniLM-L6-v2` 模型约 80MB，首次运行时会从 HuggingFace 自动下载。国内网络可能较慢，可以提前手动下载或配置镜像：
+
+```bash
+# 设置 HuggingFace 国内镜像
+HF_ENDPOINT=https://hf-mirror.com
+```
+
+### API 限速问题（429 错误）
+
+- **Semantic Scholar 公共 API**：约 100 请求/5分钟，遇到限速等待几分钟重试，或申请 API Key
+- **Tavily**：免费套餐每月 1000 次，够用
+- **DeepSeek**：按量付费，注意控制迭代次数
+
+### 断点续传
+
+工作流意外中断后，可以恢复继续运行：
+
+```bash
+# 查看断点文件
+ls data/checkpoints/
+
+# 从断点恢复
+ideaspark resume data/checkpoints/wait_<timestamp>.json
+```
+
+### 提高想法质量
+
+- 适当增加 `MAX_ITERATIONS`（推荐 5-10）
+- 使用 `deepseek-reasoner` 模型（默认，推理能力最强）
+- 配置 Tavily API Key，让系统检索到更多最新论文
+- 定期运行 `ideaspark update-knowledge` 更新知识库
+
+### Windows 路径问题
+
+在 Windows 上运行时，如遇到路径相关报错，确保：
+1. 不要在含中文或空格的目录下运行
+2. 使用管理员权限（如有权限问题）
+
+### 常见错误处理
+
+| 错误信息 | 原因 | 解决方法 |
+|----------|------|----------|
+| `DEEPSEEK_API_KEY not set` | .env 未配置 | 复制 .env.example 并填写 Key |
+| `ChromaDB collection error` | 向量库损坏 | 删除 `data/vectordb/` 目录，重新 init |
+| `Recursion limit exceeded` | 迭代太多节点 | 减少 `MAX_ITERATIONS` 或联系开发者 |
+| `No papers found` | 网络问题 | 检查网络连接，或重新执行 init |
+
+---
+
+## 技术栈
+
+| 组件 | 技术选型 |
+|------|----------|
+| LLM 引擎 | DeepSeek-R1（deepseek-reasoner） |
+| 工作流编排 | LangGraph |
+| 向量数据库 | ChromaDB |
+| 嵌入模型 | all-MiniLM-L6-v2（Sentence Transformers） |
+| 论文搜索 | Tavily API + Semantic Scholar API |
+| GUI 框架 | NiceGUI |
+| 打包工具 | PyInstaller |
+
+---
+
+## 路线图
+
+| 功能 | 状态 | 说明 |
+|------|------|------|
+| 多 Agent 构思工作流 | ✅ 已完成 | |
+| 实验方案生成 | ✅ 已完成 | |
+| 代码脚手架生成 | ✅ 已完成 | |
+| NiceGUI 图形界面 | ✅ 已完成 | |
+| 综述论文知识提取 | ✅ 已完成 | |
+| 自动论文写作 | 🚧 规划中 | IEEE TGRS 格式 LaTeX 生成 |
+| 双语论文输出 | 🚧 规划中 | 英文 + 中文版本 |
+| 智能图表生成 | 🚧 规划中 | 自动生成论文图表 |
+
+---
+
 ## License
 
-MIT
+MIT License — 随便用，记得保留版权声明就好。

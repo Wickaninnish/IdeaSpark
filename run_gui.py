@@ -1,22 +1,24 @@
 #!/usr/bin/env python
-"""GUI launcher script for FARS application."""
+"""GUI launcher script for IdeaSpark application."""
 
 import sys
 from pathlib import Path
 
-# Add src to path for development
-src_path = Path(__file__).parent / "src"
+# Add project root and src to path for development
+project_root = Path(__file__).parent.resolve()
+src_path = project_root / "src"
+
 if src_path.exists():
     sys.path.insert(0, str(src_path))
 
 
 def main():
-    """Launch the FARS GUI application."""
+    """Launch the IdeaSpark GUI application."""
     try:
-        from fars.gui.app import main as gui_main
+        from ideaspark.gui.app import main as gui_main
         gui_main()
     except ImportError as e:
-        print(f"Error: Failed to import FARS GUI module: {e}")
+        print(f"Error: Failed to import IdeaSpark GUI module: {e}")
         print("Please ensure all dependencies are installed:")
         print("  pip install -r requirements.txt")
         sys.exit(1)

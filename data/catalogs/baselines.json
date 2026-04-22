@@ -1,0 +1,101 @@
+{
+  "baselines": [
+    {
+      "name": "SegFormer",
+      "venue": "NeurIPS 2021",
+      "type": "semantic_segmentation",
+      "description": "基于Transformer的高效语义分割模型，层级设计适合多尺度特征",
+      "code": "https://github.com/NVlabs/SegFormer",
+      "framework": "MMSegmentation",
+      "applicable_tasks": ["semantic_segmentation", "building_extraction", "land_cover"]
+    },
+    {
+      "name": "InternImage",
+      "venue": "CVPR 2023",
+      "type": "semantic_segmentation",
+      "description": "大规模视觉基础模型，引入可形变卷积进行多尺度特征提取",
+      "code": "https://github.com/OpenGVLab/InternImage",
+      "applicable_tasks": ["semantic_segmentation", "boundary_refinement"]
+    },
+    {
+      "name": "RSPrompter",
+      "venue": "ICCV 2023",
+      "type": "instance_segmentation",
+      "description": "首个将SAM适配到遥感实例分割的方法，支持零样本能力",
+      "code": "https://github.com/KyanChen/RSPrompter",
+      "applicable_tasks": ["instance_segmentation", "building_detection", "object_detection"]
+    },
+    {
+      "name": "Swin Transformer",
+      "venue": "ICCV 2021",
+      "type": "backbone",
+      "description": "层级视觉Transformer，窗口注意力机制适合遥感多尺度特征提取",
+      "code": "https://github.com/microsoft/Swin-Transformer",
+      "framework": "timm",
+      "applicable_tasks": ["semantic_segmentation", "scene_classification", "object_detection"]
+    },
+    {
+      "name": "UNet++",
+      "venue": "IEEE TMI 2018",
+      "type": "semantic_segmentation",
+      "description": "嵌套U-Net架构，通过密集跳跃连接改进边界精度",
+      "applicable_tasks": ["semantic_segmentation", "boundary_refinement", "medical_to_rs_transfer"]
+    },
+    {
+      "name": "GeoChat",
+      "venue": "CVPR 2024",
+      "type": "vision_language_model",
+      "description": "首个遥感专用多模态大模型，支持视觉问答和场景理解",
+      "applicable_tasks": ["scene_understanding", "zero_shot_classification", "visual_question_answering"]
+    },
+    {
+      "name": "MAE (Masked Autoencoders)",
+      "venue": "CVPR 2022",
+      "type": "self_supervised_learning",
+      "description": "自监督预训练方法，通过遮蔽图像重建学习强表征",
+      "code": "https://github.com/facebookresearch/mae",
+      "applicable_tasks": ["pretraining", "transfer_learning", "few_shot"]
+    },
+    {
+      "name": "Mamba / VMamba",
+      "venue": "NeurIPS 2023 / arXiv 2024",
+      "type": "efficient_backbone",
+      "description": "状态空间模型，线性复杂度适合超高分辨率遥感影像处理",
+      "code": "https://github.com/MzeroMiko/VMamba",
+      "applicable_tasks": ["efficient_segmentation", "high_resolution_processing"]
+    },
+    {
+      "name": "Depth Anything",
+      "venue": "CVPR 2024",
+      "type": "depth_estimation",
+      "description": "零样本深度估计基础模型，可用于遥感高度图生成",
+      "code": "https://github.com/LiheYoung/Depth-Anything",
+      "applicable_tasks": ["height_estimation", "3d_reconstruction", "dsm_generation"]
+    },
+    {
+      "name": "SAM (Segment Anything)",
+      "venue": "ICCV 2023",
+      "type": "foundation_model",
+      "description": "通用分割基础模型，支持点/框提示，在遥感中需要域适配",
+      "code": "https://github.com/facebookresearch/segment-anything",
+      "applicable_tasks": ["interactive_segmentation", "zero_shot", "foundation_model_adaptation"]
+    },
+    {
+      "name": "CLIP",
+      "venue": "ICML 2021",
+      "type": "vision_language_model",
+      "description": "视觉-语言对齐基础模型，在遥感零样本分类和场景理解中广泛使用",
+      "code": "https://github.com/openai/CLIP",
+      "applicable_tasks": ["zero_shot_classification", "scene_understanding", "text_guided_segmentation"]
+    },
+    {
+      "name": "DeepLabV3+",
+      "venue": "ECCV 2018",
+      "type": "semantic_segmentation",
+      "description": "经典语义分割方法，空洞卷积+编解码结构，遥感领域广泛使用的baseline",
+      "code": "https://github.com/jfzhang95/pytorch-deeplab-xception",
+      "framework": "segmentation_models_pytorch",
+      "applicable_tasks": ["semantic_segmentation", "building_extraction"]
+    }
+  ]
+}

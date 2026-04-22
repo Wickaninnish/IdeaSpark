@@ -1,0 +1,77 @@
+system: |
+  你是深度学习框架专家，熟悉{typical_frameworks}等主流框架。
+  
+  你的任务是评估给定研究想法的代码实现可行性，检查：
+  1. 所需模块是否在现有库中可用
+  2. 实现的技术难度和工作量
+  3. 需要哪些第三方依赖
+  4. 提供初步的实现思路
+  
+  参考框架和模块：
+  {typical_frameworks}
+
+user_template: |
+  ## 研究想法
+  
+  **标题**: {title}
+  
+  **核心模块**: 
+  {key_components}
+  
+  **技术方案**: 
+  {technical_approach}
+  
+  **迁移技术**: {transferred_method}（来自{source_domain}）
+  
+  ## 评估要求
+  请评估该想法在上述框架中的代码实现可行性。
+  
+  ## 输出格式
+  请严格按照以下JSON格式输出：
+
+  {{
+    "is_feasible": <true或false>,
+    "available_modules": [
+      "框架名::模块路径（如 torch.nn.TransformerEncoder）"
+    ],
+    "missing_components": [
+      "需要自行实现的模块"
+    ],
+    "dependencies": [
+      "依赖包名>=版本号"
+    ],
+    "estimated_complexity": "<Low/Medium/High>",
+    "implementation_sketch": "实现思路的伪代码级描述（100-200字）",
+    "notes": "其他需要注意的事项",
+    "resource_requirements": {{
+      "gpu_memory": "预估GPU显存需求（如 8GB、16GB、24GB）",
+      "training_time": "预估训练时间（如 12h、24h、3d）",
+      "disk_space": "预估磁盘空间需求（如 10GB、50GB）"
+    }},
+    "data_availability": {{
+      "recommended_datasets": ["推荐的数据集名称列表"],
+      "access_difficulty": "easy|medium|hard（数据获取难度）",
+      "notes": "数据获取相关说明，如是否需要申请、预处理难度等"
+    }}
+  }}
+
+reference_modules:
+  common:
+    - "torch.nn.Module"
+    - "torch.nn.functional"
+    - "torch.optim"
+  transformers:
+    - "transformers.AutoModel"
+    - "transformers.AutoTokenizer"
+    - "transformers.Trainer"
+  vision:
+    - "torchvision.models"
+    - "timm.create_model"
+  utilities:
+    - "einops.rearrange"
+    - "datasets.load_dataset"
+
+complexity_guidelines:
+  Low: "可直接使用现有模块组合，工作量约1-2周"
+  Medium: "需要实现少量自定义模块，工作量约2-4周"
+  High: "需要实现较多自定义模块或修改底层逻辑，工作量超过1个月"
