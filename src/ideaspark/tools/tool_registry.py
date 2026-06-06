@@ -54,15 +54,15 @@ class ToolAvailabilitySummary:
         Fewer rounds when tools are limited to avoid wasting tokens on rate-limited calls.
         """
         if not self.has_any_external_tool:
-            return 1  # Only local KB, one round is enough
+            return 2  # Only local KB, two rounds is enough
         if self.all_external_degraded:
-            return 2  # All external tools rate-limited, be conservative
+            return 3  # All external tools rate-limited, be conservative
         # If key search tools (papers, code) are degraded, slightly reduce rounds
         degraded_names = {name for name, _ in self.degraded}
         core_degraded = degraded_names & {"search_papers", "search_code", "find_similar_papers"}
         if len(core_degraded) >= 2:
-            return 2  # Multiple core tools are rate-limited
-        return 3  # Normal
+            return 4  # Multiple core tools are rate-limited
+        return 6  # Normal
 
     def build_degradation_hint(self) -> str:
         """Build a hint string for the LLM about tool limitations.

@@ -174,7 +174,7 @@ class Settings(BaseSettings):
         description="Whether to enable Agent autonomous search (tool calling)"
     )
     agent_max_tool_rounds: int = Field(
-        default=3,
+        default=6,
         description="Maximum tool call rounds per Agent invocation"
     )
     search_cache_ttl_hours: int = Field(
@@ -281,6 +281,40 @@ class Settings(BaseSettings):
         description="Minimum confidence for auto-merging extracted datasets"
     )
     
+    # === Research Verification Runtime Configuration ===
+    verification_enabled: bool = Field(
+        default=True,
+        description="启用新验证系统(False则退回旧LLM打分)"
+    )
+    verification_max_rounds: int = Field(
+        default=5,
+        description="最大验证轮次"
+    )
+    verification_novelty_threshold: float = Field(
+        default=0.75,
+        description="novelty_confidence 通过阈值"
+    )
+    verification_contradiction_max: float = Field(
+        default=0.3,
+        description="contradiction_ratio 最大容忍值"
+    )
+    verification_feasibility_threshold: float = Field(
+        default=0.8,
+        description="feasibility_confidence 通过阈值"
+    )
+    verification_evidence_min: float = Field(
+        default=0.5,
+        description="evidence_density 最低要求"
+    )
+    verification_improvement_epsilon: float = Field(
+        default=0.02,
+        description="Improvement Plateau 阈值"
+    )
+    verification_search_budget: int = Field(
+        default=30,
+        description="验证阶段搜索预算"
+    )
+
     # Logging Configuration
     log_level: str = Field(default="INFO", description="Logging level")
     log_dir: Optional[Path] = Field(default=None, description="Log directory")

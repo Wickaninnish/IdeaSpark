@@ -530,3 +530,224 @@ class UpdateReport:
             for w in self.warnings:
                 lines.append(f"- {w}")
         return "\n".join(lines)
+
+
+# ============================================================
+# Research Verification Runtime - 数据模型
+# ============================================================
+
+
+class ClaimType(str, Enum):
+    """断言类型。"""
+    METHOD = "method"
+    NOVELTY = "novelty"
+    DATASET = "dataset"
+    BENCHMARK = "benchmark"
+    ARCHITECTURE = "architecture"
+    FEASIBILITY = "feasibility"
+
+
+class VerificationStatus(str, Enum):
+    """断言验证状态。"""
+    VERIFIED = "verified"
+    REFUTED = "refuted"
+    PARTIAL_OVERLAP = "partial_overlap"
+    INSUFFICIENT_EVIDENCE = "insufficient_evidence"
+
+
+class RelationType(str, Enum):
+    """证据与断言的关系类型。"""
+    SUPPORTS = "supports"
+    CONTRADICTS = "contradicts"
+    NEUTRAL = "neutral"
+    PRIOR_ART = "prior_art"
+
+
+class VerificationAction(str, Enum):
+    """验证决策动作。"""
+    ACCEPT = "accept"
+    TARGETED_REFINEMENT = "targeted_refinement"
+    REJECT = "reject"
+    CONTINUE_SEARCH = "continue_search"
+
+
+@dataclass
+class Claim:
+    """可验证的研究断言。"""
+    id: str
+    claim_type: ClaimType
+    statement: str
+    source_context: str  # 断言来源的上下文
+    verification_priority: int  # 1-5, 越高越优先验证
+
+    def to_dict(self) -> dict:
+        """Convert to dictionary for serialization."""
+        return {
+            "id": self.id,
+            "claim_type": self.claim_type.value,
+            "statement": self.statement,
+            "source_context": self.source_context,
+            "verification_priority": self.verification_priority,
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict) -> "Claim":
+        """Create from dictionary."""
+        return cls(
+            id=data["id"],
+            claim_type=ClaimType(data.get("claim_type", "method")),
+            statement=data["statement"],
+            source_context=data.get("source_context", ""),
+            verification_priority=data.get("verification_priority", 3),
+        )
+
+
+@dataclass
+class EvidenceItem:
+    """单条证据。"""
+    source: str  # "semantic_scholar", "arxiv", "github", "web", "paperswithcode"
+    title: str
+    content: str
+    url: str
+    relevance_score: float  # 0-1
+    relation_type: RelationType
+
+    def to_dict(self) -> dict:
+        """Convert to dictionary for serialization."""
+        return {
+            "source": self.source,
+            "title": self.title,
+            "content": self.content,
+            "url": self.url,
+            "relevance_score": self.relevance_score,
+            "relation_type": self.relation_type.value,
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict) -> "EvidenceItem":
+        """Create from dictionary."""
+        return cls(
+            source=data.get("source", ""),
+            title=data.get("title", ""),
+            content=data.get("content", ""),
+            url=data.get("url", ""),
+            relevance_score=data.get("relevance_score", 0.0),
+            relation_type=RelationType(data.get("relation_type", "neutral")),
+        )
+
+
+@dataclass
+class ClaimVerdict:
+    """单个断言的验证裁决。"""
+    claim_id: str
+    status: VerificationStatus
+    evidence: list[EvidenceItem] = field(default_factory=list)
+    overlap_level: float = 0.0  # 0-1
+    confidence: float = 0.0  # 0-1
+    weakness: list[str] = field(default_factory=list)
+    remaining_novelty: list[str] = field(default_factory=list)
+
+    def to_dict(self) -> dict:
+        """Convert to dictionary for serialization."""
+        return {
+            "claim_id": self.claim_id,
+            "status": self.status.value,
+            "evidence": [e.to_dict() for e in self.evidence],
+            "overlap_level": self.overlap_level,
+            "confidence": self.confidence,
+            "weakness": self.weakness,
+            "remaining_novelty": self.remaining_novelty,
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict) -> "ClaimVerdict":
+        """Create from dictionary."""
+        return cls(
+            claim_id=data["claim_id"],
+            status=VerificationStatus(data.get("status", "insufficient_evidence")),
+            evidence=[EvidenceItem.from_dict(e) for e in data.get("evidence", [])],
+            overlap_level=data.get("overlap_level", 0.0),
+            confidence=data.get("confidence", 0.0),
+            weakness=data.get("weakness", []),
+            remaining_novelty=data.get("remaining_novelty", []),
+        )
+
+
+@dataclass
+class VerificationResult:
+    """完整验证结果（替代原 ReviewResult 的评估角色）。"""
+    idea_id: str
+    claims: list[Claim] = field(default_factory=list)
+    verdicts: list[ClaimVerdict] = field(default_factory=list)
+    # 多维置信度
+    novelty_confidence: float = 0.0
+    feasibility_confidence: float = 0.0
+    evidence_density: float = 0.0
+    contradiction_ratio: float = 0.0
+    implementation_support: float = 0.0
+    experimental_grounding: float = 0.0
+    # 决策
+    recommended_action: VerificationAction = VerificationAction.CONTINUE_SEARCH
+    refinement_targets: list[str] = field(default_factory=list)
+    # 元数据
+    verification_rounds: int = 0
+    total_evidence_count: int = 0
+    search_budget_used: int = 0
+
+    @property
+    def is_accepted(self) -> bool:
+        """Whether the verification passed all gates."""
+        return self.recommended_action == VerificationAction.ACCEPT
+
+    @property
+    def overall_confidence(self) -> float:
+        """Weighted overall confidence score (0-1)."""
+        return (
+            self.novelty_confidence * 0.30
+            + self.feasibility_confidence * 0.25
+            + self.evidence_density * 0.15
+            + (1 - self.contradiction_ratio) * 0.15
+            + self.implementation_support * 0.10
+            + self.experimental_grounding * 0.05
+        )
+
+    def to_dict(self) -> dict:
+        """Convert to dictionary for serialization."""
+        return {
+            "idea_id": self.idea_id,
+            "claims": [c.to_dict() for c in self.claims],
+            "verdicts": [v.to_dict() for v in self.verdicts],
+            "novelty_confidence": self.novelty_confidence,
+            "feasibility_confidence": self.feasibility_confidence,
+            "evidence_density": self.evidence_density,
+            "contradiction_ratio": self.contradiction_ratio,
+            "implementation_support": self.implementation_support,
+            "experimental_grounding": self.experimental_grounding,
+            "recommended_action": self.recommended_action.value,
+            "refinement_targets": self.refinement_targets,
+            "verification_rounds": self.verification_rounds,
+            "total_evidence_count": self.total_evidence_count,
+            "search_budget_used": self.search_budget_used,
+            "overall_confidence": self.overall_confidence,
+            "is_accepted": self.is_accepted,
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict) -> "VerificationResult":
+        """Create from dictionary."""
+        return cls(
+            idea_id=data.get("idea_id", ""),
+            claims=[Claim.from_dict(c) for c in data.get("claims", [])],
+            verdicts=[ClaimVerdict.from_dict(v) for v in data.get("verdicts", [])],
+            novelty_confidence=data.get("novelty_confidence", 0.0),
+            feasibility_confidence=data.get("feasibility_confidence", 0.0),
+            evidence_density=data.get("evidence_density", 0.0),
+            contradiction_ratio=data.get("contradiction_ratio", 0.0),
+            implementation_support=data.get("implementation_support", 0.0),
+            experimental_grounding=data.get("experimental_grounding", 0.0),
+            recommended_action=VerificationAction(data.get("recommended_action", "continue_search")),
+            refinement_targets=data.get("refinement_targets", []),
+            verification_rounds=data.get("verification_rounds", 0),
+            total_evidence_count=data.get("total_evidence_count", 0),
+            search_budget_used=data.get("search_budget_used", 0),
+        )

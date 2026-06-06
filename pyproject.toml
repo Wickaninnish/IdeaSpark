@@ -1,6 +1,6 @@
 [tool.poetry]
 name = "ideaspark"
-version = "1.1.0"
+version = "1.2.0"
 description = "AI-assisted remote sensing deep learning research ideation and experiment planning system"
 authors = ["IdeaSpark Team"]
 readme = "README.md"

@@ -100,6 +100,16 @@ class ResearchState(TypedDict, total=False):
     search_strategy: str                           # Current strategy: "memory_first" | "academic_heavy" | "broad"
     trend_context: Optional[str]                   # Trend summary from TrendAgent
     
+    # === Research Verification Runtime ===
+    claims: list[dict]                             # 提取的断言 (Claim.to_dict())
+    claim_verdicts: list[dict]                     # 断言验证结果 (ClaimVerdict.to_dict())
+    verification_result: Optional[dict]            # 完整验证结果 (VerificationResult.to_dict())
+    verification_round: int                        # 当前验证轮次
+    verification_history: list[dict]               # 验证历史 [{round, overall_confidence, action, ...}]
+    refinement_targets: list[str]                  # 定向修复目标
+    verification_search_budget: int                # 验证阶段剩余搜索预算
+    verification_decision_action: str              # 验证决策动作: "accept"/"targeted_refinement"/"continue_search"/"reject"
+    
     # Metadata
     error_message: Optional[str]
     logs: Annotated[list[str], operator.add]
@@ -196,6 +206,15 @@ def create_initial_state(
         search_budget=20,
         search_strategy="memory_first",
         trend_context=None,
+        # Verification Runtime
+        claims=[],
+        claim_verdicts=[],
+        verification_result=None,
+        verification_round=0,
+        verification_history=[],
+        refinement_targets=[],
+        verification_search_budget=30,
+        verification_decision_action="",
     )
 
 

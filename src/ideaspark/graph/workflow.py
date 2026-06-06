@@ -5,16 +5,20 @@ from typing import Literal
 
 from langgraph.graph import END, StateGraph
 
+from ideaspark.config.settings import get_settings
 from ideaspark.graph.edges import (
-    should_continue_iteration,
-    should_refine_or_proceed,
     route_experiment_type,
     route_user_completed,
+    route_verification_decision,
+    should_continue_iteration,
+    should_refine_or_proceed,
+    should_use_verification,
 )
 from ideaspark.graph.nodes import (
     check_code_feasibility,
     check_novelty,
     decide_next_action,
+    extract_claims,
     finalize_idea,
     generate_idea,
     generate_proposal,
@@ -26,7 +30,10 @@ from ideaspark.graph.nodes import (
     review_idea,
     run_experiment,
     select_painpoint,
+    targeted_refine,
     validate_results,
+    verification_decision,
+    verify_claims,
     wait_for_user,
 )
 from ideaspark.graph.state import ResearchState, create_initial_state
@@ -38,26 +45,30 @@ def create_workflow() -> StateGraph:
     """
     Create the IdeaSpark research workflow graph with optimized operation flow.
     
-    优化后的四阶段流程：
-    - 初始化阶段：系统初始化 + 配置管理
-    - 智能构思阶段：痛点选择 -> 知识检索 -> 想法生成 -> 智能评估 -> 决策与迭代 -> 最终想法确认
-    - 实验准备阶段：实验规划 -> 代码生成 -> 实验环境准备
-    - 实验执行阶段：实验运行 -> 结果收集与验证 -> 结果解析
+    Supports two evaluation modes controlled by verification_enabled feature flag:
+    
+    NEW (verification_enabled=True):
+        select_painpoint → retrieve_papers → generate_idea
+        → extract_claims → verify_claims → verification_decision
+          ├─ "accept" → finalize_idea → ...
+          ├─ "refine" → targeted_refine → extract_claims (loop)
+          ├─ "search" → verify_claims (re-verify with remaining budget)
+          └─ "reject" → select_painpoint (restart)
+    
+    LEGACY (verification_enabled=False):
+        select_painpoint → retrieve_papers → generate_idea → check_novelty
+        → review_idea → refine/feasibility → decide_next_action → ...
     
     Returns:
         StateGraph (not yet compiled)
     """
+    settings = get_settings()
     workflow = StateGraph(ResearchState)
     
-    # === 智能构思阶段节点 ===
+    # === Common nodes (always registered) ===
     workflow.add_node("select_painpoint", select_painpoint)
     workflow.add_node("retrieve_papers", retrieve_papers)
     workflow.add_node("generate_idea", generate_idea)
-    workflow.add_node("check_novelty", check_novelty)
-    workflow.add_node("review_idea", review_idea)
-    workflow.add_node("refine_idea", refine_idea)  # Task 2: Refine loop
-    workflow.add_node("check_code_feasibility", check_code_feasibility)
-    workflow.add_node("decide_next_action", decide_next_action)
     workflow.add_node("finalize_idea", finalize_idea)
     
     # === 实验准备阶段节点 ===
@@ -76,38 +87,75 @@ def create_workflow() -> StateGraph:
     # === Entry point ===
     workflow.set_entry_point("select_painpoint")
     
-    # === 智能构思阶段边 ===
+    # === Common edges (before evaluation branching) ===
     workflow.add_edge("select_painpoint", "retrieve_papers")
     workflow.add_edge("retrieve_papers", "generate_idea")
-    workflow.add_edge("generate_idea", "check_novelty")
-    workflow.add_edge("check_novelty", "review_idea")
     
-    # Task 2: After review, either refine or proceed to feasibility
-    workflow.add_conditional_edges(
-        "review_idea",
-        should_refine_or_proceed,
-        {
-            "refine": "refine_idea",           # Refine loop
-            "feasibility": "check_code_feasibility",  # Proceed
-        },
-    )
+    if settings.verification_enabled:
+        # ===== NEW VERIFICATION SYSTEM =====
+        
+        # Verification nodes
+        workflow.add_node("extract_claims", extract_claims)
+        workflow.add_node("verify_claims", verify_claims)
+        workflow.add_node("verification_decision", verification_decision)
+        workflow.add_node("targeted_refine", targeted_refine)
+        
+        # After idea generation → enter verification pipeline
+        workflow.add_edge("generate_idea", "extract_claims")
+        workflow.add_edge("extract_claims", "verify_claims")
+        workflow.add_edge("verify_claims", "verification_decision")
+        
+        # Verification decision routing
+        workflow.add_conditional_edges(
+            "verification_decision",
+            route_verification_decision,
+            {
+                "accept": "finalize_idea",
+                "refine": "targeted_refine",
+                "search": "verify_claims",
+                "reject": "select_painpoint",
+            },
+        )
+        
+        # After targeted refinement → re-extract claims for re-verification
+        workflow.add_edge("targeted_refine", "extract_claims")
+        
+    else:
+        # ===== LEGACY LLM SCORING SYSTEM =====
+        
+        # Legacy evaluation nodes
+        workflow.add_node("check_novelty", check_novelty)
+        workflow.add_node("review_idea", review_idea)
+        workflow.add_node("refine_idea", refine_idea)
+        workflow.add_node("check_code_feasibility", check_code_feasibility)
+        workflow.add_node("decide_next_action", decide_next_action)
+        
+        # Legacy flow
+        workflow.add_edge("generate_idea", "check_novelty")
+        workflow.add_edge("check_novelty", "review_idea")
+        
+        workflow.add_conditional_edges(
+            "review_idea",
+            should_refine_or_proceed,
+            {
+                "refine": "refine_idea",
+                "feasibility": "check_code_feasibility",
+            },
+        )
+        
+        workflow.add_edge("refine_idea", "check_novelty")
+        workflow.add_edge("check_code_feasibility", "decide_next_action")
+        
+        workflow.add_conditional_edges(
+            "decide_next_action",
+            should_continue_iteration,
+            {
+                "continue": "select_painpoint",
+                "finish": "finalize_idea",
+            },
+        )
     
-    # Task 2: After refine, go back to review for re-evaluation
-    workflow.add_edge("refine_idea", "check_novelty")
-    
-    workflow.add_edge("check_code_feasibility", "decide_next_action")
-    
-    # 智能决策：继续迭代 or 进入最终想法确认
-    workflow.add_conditional_edges(
-        "decide_next_action",
-        should_continue_iteration,
-        {
-            "continue": "select_painpoint",      # 继续迭代
-            "finish": "finalize_idea",           # 确认最终想法
-        },
-    )
-    
-    # === 实验准备阶段边 ===
+    # === 实验准备阶段边 (common) ===
     workflow.add_edge("finalize_idea", "plan_experiment")
     workflow.add_edge("plan_experiment", "generate_proposal")
     workflow.add_edge("generate_proposal", "generate_scaffold")
@@ -186,10 +234,15 @@ class ResearchWorkflow:
             score_threshold=score_threshold,
         )
         
-        # Calculate recursion limit: each ideation iteration visits 7 nodes,
-        # plus refine loop can add up to 2*3 more nodes per iteration,
-        # plus ~20 nodes for phases 2-4 (planning, scaffold, parsing).
-        recursion_limit = max_iterations * 14 + 60
+        # Calculate recursion limit: verification loops can add cycles
+        # Each verification iteration visits ~4 nodes, plus refinement adds more
+        settings = get_settings()
+        if settings.verification_enabled:
+            # verification_max_rounds * 5 nodes per round + experiment phases
+            recursion_limit = settings.verification_max_rounds * max_iterations * 6 + 60
+        else:
+            # Legacy: each ideation iteration visits 7 nodes + refine loops
+            recursion_limit = max_iterations * 14 + 60
         
         # Run workflow
         final_state = self.app.invoke(
@@ -225,7 +278,11 @@ class ResearchWorkflow:
             score_threshold=score_threshold,
         )
         
-        recursion_limit = max_iterations * 14 + 60
+        settings = get_settings()
+        if settings.verification_enabled:
+            recursion_limit = settings.verification_max_rounds * max_iterations * 6 + 60
+        else:
+            recursion_limit = max_iterations * 14 + 60
         
         for event in self.app.stream(
             initial_state,

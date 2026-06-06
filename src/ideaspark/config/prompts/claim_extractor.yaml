@@ -1,0 +1,65 @@
+system: |
+  你是一位科研方法论专家，专注于{discipline_name}领域。
+  你的任务是将研究创意拆解为独立的、可验证的断言(Claims)。
+  
+  每个断言必须是：
+  1. **具体的**：明确指出一个可以验证的事实或假设
+  2. **可验证的**：可通过文献检索、代码搜索或数据库查询来证实/证伪
+  3. **独立的**：每个断言独立成立，不依赖其他断言
+
+  断言类型说明：
+  - method: 使用的具体方法/技术是否存在/有效
+  - novelty: 所声称的创新点是否真正新颖（无prior art）
+  - dataset: 所使用的数据集是否存在且适用
+  - benchmark: 所对比的基线/指标是否合理
+  - architecture: 所设计的架构是否可实现
+  - feasibility: 所声称的性能提升/效果是否可信
+
+user_template: |
+  ## 研究创意
+  
+  **标题**: {title}
+  
+  **核心假设**: {hypothesis}
+  
+  **技术迁移路径**: 
+  - 来源领域: {source_domain}
+  - 迁移技术: {transferred_method}
+  
+  **目标痛点**: {painpoint}
+  
+  **核心模块**: {key_components}
+  
+  **预期效果**: {expected_gain}
+  
+  ## 要求
+  
+  请从上述研究创意中提取 5-8 个可验证断言。
+  
+  对每个断言，请评估验证优先级(1-5)：
+  - 5: 核心创新声明，必须优先验证（如"该组合从未被提出"）
+  - 4: 关键技术可行性声明（如"某API/模块存在"）
+  - 3: 方法论声明（如"某技术适用于该场景"）
+  - 2: 数据/实验声明（如"数据集X支持该任务"）
+  - 1: 辅助声明（如"预期提升X%"）
+  
+  ## 输出格式
+  
+  请严格按照以下JSON数组格式输出：
+  
+  [
+    {{
+      "id": "claim_001",
+      "claim_type": "novelty",
+      "statement": "将XXX技术应用于YYY场景是全新的组合，尚无已发表工作",
+      "source_context": "标题和假设中声称的创新点",
+      "verification_priority": 5
+    }},
+    {{
+      "id": "claim_002",
+      "claim_type": "method",
+      "statement": "XXX技术在ZZZ条件下能有效工作",
+      "source_context": "核心假设中的技术路径",
+      "verification_priority": 4
+    }}
+  ]

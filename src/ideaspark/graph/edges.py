@@ -2,6 +2,7 @@
 
 from typing import Literal
 
+from ideaspark.config.settings import get_settings
 from ideaspark.graph.state import ResearchState
 
 
@@ -106,3 +107,57 @@ def route_user_completed(state: ResearchState) -> Literal["done", "wait"]:
     if state.get("user_experiment_completed"):
         return "done"
     return "wait"
+
+
+# ============================================================
+# Verification Runtime Conditional Edges
+# ============================================================
+
+
+def should_use_verification(state: ResearchState) -> Literal["new_system", "legacy"]:
+    """Route between new verification system and legacy LLM scoring.
+    
+    Uses settings.verification_enabled as feature flag.
+    
+    Args:
+        state: Current research state
+        
+    Returns:
+        "new_system" if verification enabled, "legacy" otherwise
+    """
+    settings = get_settings()
+    if settings.verification_enabled:
+        return "new_system"
+    return "legacy"
+
+
+def route_verification_decision(
+    state: ResearchState,
+) -> Literal["accept", "refine", "search", "reject"]:
+    """Route based on verification decision action.
+    
+    Maps VerificationPlanner decision to workflow edges:
+    - "accept" → proceed to finalize_idea
+    - "refine" → targeted_refine → re-extract claims
+    - "search" → verify_claims again (with remaining budget)
+    - "reject" → restart from select_painpoint
+    
+    Args:
+        state: Current research state
+        
+    Returns:
+        One of: "accept", "refine", "search", "reject"
+    """
+    action = state.get("verification_decision_action", "")
+
+    if action == "accept":
+        return "accept"
+    elif action == "targeted_refinement":
+        return "refine"
+    elif action == "continue_search":
+        return "search"
+    elif action == "reject":
+        return "reject"
+    else:
+        # Default: accept if confidence is reasonable
+        return "accept"

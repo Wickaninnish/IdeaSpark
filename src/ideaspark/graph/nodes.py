@@ -1570,3 +1570,318 @@ def validate_results(state: ResearchState) -> dict[str, Any]:
             "logs": [error_msg],
             "error_message": str(e),
         }
+
+
+# ============================================================
+# Verification Runtime Nodes (Feature-flagged)
+# ============================================================
+
+# Lazy-initialized verification module instances
+_claim_extractor = None
+_verification_agent = None
+_evidence_aligner = None
+_confidence_estimator = None
+_verification_planner = None
+_targeted_refiner = None
+
+
+def _get_claim_extractor():
+    global _claim_extractor
+    if _claim_extractor is None:
+        from ideaspark.verification.claim_extractor import ClaimExtractor
+        _claim_extractor = ClaimExtractor()
+    return _claim_extractor
+
+
+def _get_verification_agent():
+    global _verification_agent
+    if _verification_agent is None:
+        from ideaspark.verification.verification_agent import VerificationAgent
+        _verification_agent = VerificationAgent()
+    return _verification_agent
+
+
+def _get_evidence_aligner():
+    global _evidence_aligner
+    if _evidence_aligner is None:
+        from ideaspark.verification.evidence_aligner import EvidenceAligner
+        _evidence_aligner = EvidenceAligner()
+    return _evidence_aligner
+
+
+def _get_confidence_estimator():
+    global _confidence_estimator
+    if _confidence_estimator is None:
+        from ideaspark.verification.confidence_estimator import ConfidenceEstimator
+        _confidence_estimator = ConfidenceEstimator()
+    return _confidence_estimator
+
+
+def _get_verification_planner():
+    global _verification_planner
+    if _verification_planner is None:
+        from ideaspark.verification.verification_planner import VerificationPlanner
+        _verification_planner = VerificationPlanner()
+    return _verification_planner
+
+
+def _get_targeted_refiner():
+    global _targeted_refiner
+    if _targeted_refiner is None:
+        from ideaspark.verification.targeted_refiner import TargetedRefiner
+        _targeted_refiner = TargetedRefiner()
+    return _targeted_refiner
+
+
+def extract_claims(state: ResearchState) -> dict[str, Any]:
+    """Extract verifiable claims from the current idea proposal.
+    
+    This is the entry node of the verification sub-graph.
+    Calls ClaimExtractor to decompose the idea into 5-8 testable assertions.
+    """
+    try:
+        logger.info("Extracting verifiable claims from idea...")
+
+        idea = state.get("current_idea")
+        if not idea:
+            return {
+                "error_message": "No idea available for claim extraction",
+                "logs": [f"[{datetime.now().isoformat()}] Error: No idea for claim extraction"],
+            }
+
+        # Reconstruct IdeaProposal if needed
+        idea = _ensure_idea_proposal(idea)
+
+        extractor = _get_claim_extractor()
+        claims = extractor.extract_claims(idea)
+
+        # Serialize claims for state storage
+        claims_dicts = [c.to_dict() for c in claims]
+
+        log_msg = (
+            f"[{datetime.now().isoformat()}] Extracted {len(claims)} verifiable claims "
+            f"from idea: {idea.title if hasattr(idea, 'title') else 'unknown'}"
+        )
+        logger.info(log_msg)
+
+        return {
+            "claims": claims_dicts,
+            "verification_round": state.get("verification_round", 0) + 1,
+            "logs": [log_msg],
+        }
+    except Exception as e:
+        logger.error(f"节点 [extract_claims] 执行失败: {e}", exc_info=True)
+        error_msg = f"[{datetime.now().isoformat()}] [extract_claims] 执行错误: {str(e)}"
+        return {
+            "logs": [error_msg],
+            "error_message": str(e),
+        }
+
+
+def verify_claims(state: ResearchState) -> dict[str, Any]:
+    """Verify all extracted claims using adversarial search + evidence alignment.
+    
+    Orchestrates:
+    1. VerificationAgent: adversarial search for each claim
+    2. EvidenceAligner: align collected evidence
+    3. ConfidenceEstimator: compute multi-dimensional confidence
+    
+    Produces a complete VerificationResult.
+    """
+    try:
+        logger.info("Verifying claims (adversarial verification)...")
+
+        idea = _ensure_idea_proposal(state.get("current_idea"))
+        claims_dicts = state.get("claims", [])
+        search_budget_total = get_settings().verification_search_budget
+        search_budget_used = search_budget_total - state.get("verification_search_budget", search_budget_total)
+        verification_round = state.get("verification_round", 1)
+
+        if not claims_dicts:
+            return {
+                "error_message": "No claims to verify",
+                "logs": [f"[{datetime.now().isoformat()}] Error: No claims available"],
+            }
+
+        # Reconstruct Claim objects
+        from ideaspark.models import Claim
+        claims = [Claim.from_dict(c) for c in claims_dicts]
+
+        # Step 1: Adversarial verification
+        agent = _get_verification_agent()
+        verdicts = agent.verify_all(claims, idea)
+
+        # Step 2: Evidence alignment
+        aligner = _get_evidence_aligner()
+        alignment = aligner.align(claims, verdicts, idea)
+
+        # Step 3: Confidence estimation
+        estimator = _get_confidence_estimator()
+        # Track search budget consumed (approximate: 1 per claim verified)
+        budget_this_round = len(claims)
+        total_budget_used = search_budget_used + budget_this_round
+
+        result = estimator.estimate(
+            idea=idea,
+            claims=claims,
+            verdicts=verdicts,
+            alignment=alignment,
+            verification_round=verification_round,
+            search_budget_used=total_budget_used,
+        )
+
+        # Serialize for state
+        verdicts_dicts = [v.to_dict() for v in verdicts]
+        result_dict = result.to_dict()
+
+        # Update verification history
+        history = list(state.get("verification_history", []))
+        history.append({
+            "round": verification_round,
+            "overall_confidence": result.overall_confidence,
+            "total_evidence_count": result.total_evidence_count,
+            "recommended_action": result.recommended_action.value,
+        })
+
+        # Update remaining search budget
+        remaining_budget = max(0, state.get("verification_search_budget", search_budget_total) - budget_this_round)
+
+        log_msg = (
+            f"[{datetime.now().isoformat()}] Verification round {verification_round}: "
+            f"confidence={result.overall_confidence:.2f}, "
+            f"action={result.recommended_action.value}, "
+            f"evidence_count={result.total_evidence_count}"
+        )
+        logger.info(log_msg)
+
+        return {
+            "claim_verdicts": verdicts_dicts,
+            "verification_result": result_dict,
+            "verification_history": history,
+            "verification_search_budget": remaining_budget,
+            "logs": [log_msg],
+        }
+    except Exception as e:
+        logger.error(f"节点 [verify_claims] 执行失败: {e}", exc_info=True)
+        error_msg = f"[{datetime.now().isoformat()}] [verify_claims] 执行错误: {str(e)}"
+        return {
+            "logs": [error_msg],
+            "error_message": str(e),
+        }
+
+
+def verification_decision(state: ResearchState) -> dict[str, Any]:
+    """Make a verification decision: accept, refine, continue, or reject.
+    
+    Uses VerificationPlanner to decide the next action based on:
+    - Current verification result
+    - Verification history (for plateau detection)
+    - Remaining search budget
+    """
+    try:
+        logger.info("Making verification decision...")
+
+        result_dict = state.get("verification_result")
+        history = state.get("verification_history", [])
+        remaining_budget = state.get("verification_search_budget", 0)
+
+        if not result_dict:
+            return {
+                "error_message": "No verification result for decision",
+                "logs": [f"[{datetime.now().isoformat()}] Error: No verification result"],
+            }
+
+        # Reconstruct VerificationResult
+        from ideaspark.models import VerificationResult
+        result = VerificationResult.from_dict(result_dict)
+
+        planner = _get_verification_planner()
+        decision = planner.decide(
+            current_result=result,
+            history=history,
+            search_budget_remaining=remaining_budget,
+        )
+
+        action = decision["action"]
+        action_value = action.value if hasattr(action, "value") else str(action)
+
+        log_msg = (
+            f"[{datetime.now().isoformat()}] Verification decision: {action_value} "
+            f"(reason: {decision['reason']})"
+        )
+        logger.info(log_msg)
+
+        return {
+            "verification_decision_action": action_value,
+            "refinement_targets": decision.get("refinement_targets", []),
+            "logs": [log_msg],
+        }
+    except Exception as e:
+        logger.error(f"节点 [verification_decision] 执行失败: {e}", exc_info=True)
+        error_msg = f"[{datetime.now().isoformat()}] [verification_decision] 执行错误: {str(e)}"
+        return {
+            "logs": [error_msg],
+            "error_message": str(e),
+        }
+
+
+def targeted_refine(state: ResearchState) -> dict[str, Any]:
+    """Apply targeted refinement based on verification failures.
+    
+    Uses TargetedRefiner to generate specific improvement instructions,
+    then calls IdeationAgent.refine() with those instructions.
+    """
+    try:
+        logger.info("Applying targeted refinement...")
+
+        idea = _ensure_idea_proposal(state.get("current_idea"))
+        result_dict = state.get("verification_result")
+        papers = state.get("retrieved_papers", [])
+
+        if not idea or not result_dict:
+            return {
+                "error_message": "No idea or verification result for refinement",
+                "logs": [f"[{datetime.now().isoformat()}] Error: Missing data for targeted refine"],
+            }
+
+        # Reconstruct VerificationResult
+        from ideaspark.models import VerificationResult
+        result = VerificationResult.from_dict(result_dict)
+
+        # Generate refinement feedback
+        refiner = _get_targeted_refiner()
+        feedback = refiner.generate_refinement_feedback(result, idea)
+
+        # Call IdeationAgent to refine
+        ideation_agent = get_ideation_agent()
+        research_domain = state.get("research_domain", "")
+        if research_domain:
+            ideation_agent.update_research_domain(research_domain)
+
+        refined_result = ideation_agent.refine(
+            idea=idea,
+            review_feedback=feedback,
+            domain_papers=papers,
+        )
+
+        refined_idea = refined_result["idea"]
+
+        log_msg = (
+            f"[{datetime.now().isoformat()}] Targeted refinement applied: "
+            f"'{idea.title}' → '{refined_idea.title}' "
+            f"(targets: {feedback.get('refinement_targets', [])})"
+        )
+        logger.info(log_msg)
+
+        return {
+            "current_idea": refined_idea,
+            "idea_proposals": [refined_idea],
+            "logs": [log_msg],
+        }
+    except Exception as e:
+        logger.error(f"节点 [targeted_refine] 执行失败: {e}", exc_info=True)
+        error_msg = f"[{datetime.now().isoformat()}] [targeted_refine] 执行错误: {str(e)}"
+        return {
+            "logs": [error_msg],
+            "error_message": str(e),
+        }

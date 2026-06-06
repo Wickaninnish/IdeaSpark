@@ -4,7 +4,7 @@
 >
 > 基于迭代式多 Agent 协作，自动生成研究想法、规划实验、生成代码脚手架
 
-[![Version 1.1](https://img.shields.io/badge/version-1.1-brightgreen.svg)](https://github.com/Wickaninnish/IdeaSpark/releases)
+[![Version 1.2](https://img.shields.io/badge/version-1.2-brightgreen.svg)](https://github.com/Wickaninnish/IdeaSpark/releases)
 [![Python 3.11+](https://img.shields.io/badge/python-3.11+-blue.svg)](https://www.python.org/downloads/)
 [![LangGraph](https://img.shields.io/badge/workflow-LangGraph-orange.svg)](https://github.com/langchain-ai/langgraph)
 [![DeepSeek](https://img.shields.io/badge/LLM-DeepSeek--R1-green.svg)](https://platform.deepseek.com/)
@@ -35,7 +35,7 @@
 
 ### 这是什么？
 
-IdeaSpark 是一套**面向遥感建筑物提取领域**的 AI 辅助研究系统。如果你正在从事遥感深度学习研究，经常为"下一步做什么方向"犯愁，IdeaSpark 就是来帮你解决这个问题的。
+IdeaSpark 是一套**面向遥感与深度学习领域**的 AI 辅助研究系统。如果你正在从事遥感深度学习研究，经常为"下一步做什么方向"犯愁，IdeaSpark 就是来帮你解决这个问题的。
 
 系统会自动：
 1. 从已知的遥感领域研究痛点中选择攻关方向
@@ -55,6 +55,7 @@ IdeaSpark 是一套**面向遥感建筑物提取领域**的 AI 辅助研究系�
 | **多源论文检索** | 支持 Semantic Scholar、OpenAlex、arXiv、Tavily、DuckDuckGo 多源自动降级 |
 | **自增长研究记忆** | 自动积累想法、评审、失败路径等研究记忆，避免重复探索 |
 | **知识库驱动** | ChromaDB 向量数据库 + 混合检索（语义 + 关键词） |
+| **研究验证系统** | 基于证据的多轮验证流水线，从断言提取→证据搜索→置信度评估→定向改进，替代传统 LLM 打分 |
 | **迭代优化** | 想法评分不达标时自动细化迭代，直到质量过关 |
 | **断点续传** | 工作流任意节点都可保存状态，随时恢复 |
 | **图形界面** | 内置 NiceGUI 网页 GUI，操作更直观 |
@@ -189,7 +190,7 @@ EMBEDDING_MODEL=all-MiniLM-L6-v2
 # ============================================
 # 研究配置
 # ============================================
-RESEARCH_DOMAIN=遥感建筑物提取
+RESEARCH_DOMAIN=遥感图像解译
 MAX_ITERATIONS=10
 SCORE_THRESHOLD=4.0
 
@@ -492,6 +493,13 @@ IdeaSpark/
 │   │   ├── web.py              # 网页内容检索器
 │   │   ├── code.py             # 代码仓库检索器
 │   │   └── memory.py           # 研究记忆检索器
+│   ├── verification/           # 研究验证模块（v1.2 新增）
+│   │   ├── claim_extractor.py  # 断言提取器
+│   │   ├── verification_agent.py # 验证 Agent（多源证据搜索）
+│   │   ├── evidence_aligner.py # 证据对齐器
+│   │   ├── confidence_estimator.py # 多维置信度评估
+│   │   ├── verification_planner.py # 验证决策规划器
+│   │   └── targeted_refiner.py # 定向改进生成器
 │   ├── config/                 # 配置管理
 │   │   ├── settings.py         # 环境变量加载与默认值
 │   │   └── disciplines.py      # 学科领域配置
@@ -539,7 +547,7 @@ IdeaSpark/
 | `DEEPSEEK_MODEL` | `deepseek-reasoner` | 使用的模型，`deepseek-reasoner` 推理最强，`deepseek-chat` 更快更便宜 |
 | `PAPER_SEARCH_PROVIDER` | `auto` | 论文搜索来源，`auto` 模式会自动选最优 |
 | `EMBEDDING_MODEL` | `all-MiniLM-L6-v2` | 向量嵌入模型，首次运行会自动下载（约 80MB） |
-| `RESEARCH_DOMAIN` | `遥感建筑物提取` | 研究领域描述，影响论文检索和想法生成的方向 |
+| `RESEARCH_DOMAIN` | `遥感图像解译` | 研究领域描述，影响论文检索和想法生成的方向（可自定义） |
 
 ### 调整评分阈值
 
@@ -571,7 +579,7 @@ DEEPSEEK_MODEL=deepseek-chat
 
 ### 遥感研究痛点（12 个）
 
-系统内置了遥感建筑物提取领域的 12 个核心研究痛点，包括：
+系统内置了遥感深度学习领域的多个核心研究痛点，包括：
 边界精度不足、小目标漏检、多尺度特征融合、跨域泛化、多模态数据融合、标注成本、实时处理效率、变化检测、不规则形状处理等。
 
 查看完整列表：
@@ -694,6 +702,7 @@ ideaspark resume data/checkpoints/wait_<timestamp>.json
 | 前沿趋势分析 Agent | ✅ v1.1 完成 | arXiv 趋势监控 |
 | 自增长研究记忆 | ✅ v1.1 完成 | 避免重复探索 |
 | 混合检索（语义 + 关键词） | ✅ v1.1 完成 | 提升召回率 |
+| 研究验证系统（Verification Runtime） | ✅ v1.2 完成 | 基于证据的多轮验证 |
 | 自动论文写作 | 🚧 规划中 | IEEE TGRS 格式 LaTeX 生成 |
 | 双语论文输出 | 🚧 规划中 | 英文 + 中文版本 |
 | 智能图表生成 | 🚧 规划中 | 自动生成论文图表 |
@@ -701,6 +710,57 @@ ideaspark resume data/checkpoints/wait_<timestamp>.json
 ---
 
 ## 更新日志
+
+### v1.2（2026-06）
+
+**重大升级：Research Verification Runtime — 基于证据的研究想法验证系统**
+
+#### 新增功能
+
+- **Research Verification Runtime（研究验证流水线）**
+  - 全新 `verification/` 模块，包含 6 个核心组件：
+    - `ClaimExtractor`：从研究想法中自动提取可验证断言（方法、新颖性、数据集、基准、架构、可行性）
+    - `VerificationAgent`：对每条断言进行多源证据搜索和事实核查
+    - `EvidenceAligner`：对齐证据与断言，判断支持/矛盾/中立/先行工作关系
+    - `ConfidenceEstimator`：多维置信度评估（新颖性、可行性、证据密度、矛盾率、实现支持、实验可靠性）
+    - `VerificationPlanner`：智能决策器，决定 Accept / Targeted Refinement / Continue Search / Reject
+    - `TargetedRefiner`：根据验证失败的具体断言生成定向改进建议
+  - **替代传统 LLM 评分**：新系统通过实际搜索证据来验证想法，而非依赖 LLM 主观打分
+  - **多轮迭代验证**：支持最多 5 轮验证循环，每轮自动调整搜索策略
+  - **搜索预算管理**：可配置验证阶段总搜索预算（默认 30 次），避免过度消耗 API 额度
+  - **Feature Flag 支持**：通过 `VERIFICATION_ENABLED=true/false` 灵活切换新旧系统
+
+- **工作流架构升级**
+  - 新增 3 个工作流节点：`extract_claims` → `verify_claims` → `verification_decision`
+  - 新增条件边：`route_verification_decision`（accept/refine/search/reject 四路分支）
+  - 新增 `targeted_refine` 节点：针对验证失败的断言做定向改进，而非全量重新生成
+  - 新旧系统可通过配置灵活切换，旧系统作为 legacy fallback 保留
+
+- **数据模型扩展**
+  - 新增枚举：`ClaimType`、`VerificationStatus`、`RelationType`、`VerificationAction`
+  - 新增数据类：`Claim`、`EvidenceItem`、`ClaimVerdict`、`VerificationResult`
+  - `VerificationResult` 提供加权综合置信度 `overall_confidence`（多维度加权）
+
+#### 改进优化
+
+- **Agent 工具调用轮次提升**：`agent_max_tool_rounds` 默认值从 3 提升至 6，允许更深入的搜索探索
+- **LangGraph 递归限制优化**：根据验证系统动态计算递归限制，避免复杂验证流程超限
+- **Prompt 模板化**：新增 `config/prompts/` 目录，验证相关 prompt 使用 YAML 模板管理
+- **状态序列化增强**：所有验证数据模型支持 `to_dict()` / `from_dict()` 双向序列化，兼容断点续传
+
+#### 配置变更
+
+- `.env` 新增配置项：
+  - `VERIFICATION_ENABLED`：启用验证系统（默认 `true`，设为 `false` 退回旧 LLM 打分）
+  - `VERIFICATION_MAX_ROUNDS`：最大验证轮次（默认 5）
+  - `VERIFICATION_NOVELTY_THRESHOLD`：新颖性置信度通过阈值（默认 0.75）
+  - `VERIFICATION_FEASIBILITY_THRESHOLD`：可行性置信度通过阈值（默认 0.8）
+  - `VERIFICATION_CONTRADICTION_MAX`：矛盾率最大容忍值（默认 0.3）
+  - `VERIFICATION_EVIDENCE_MIN`：最低证据密度要求（默认 0.5）
+  - `VERIFICATION_SEARCH_BUDGET`：验证阶段搜索预算（默认 30）
+  - `VERIFICATION_IMPROVEMENT_EPSILON`：改进停滞检测阈值（默认 0.02）
+
+---
 
 ### v1.1（2025-06）
 
