@@ -46,7 +46,8 @@ class PlanningAgent(BaseAgent):
     
     def _load_catalog(self, filename: str) -> list[dict]:
         """Load a data catalog from JSON file."""
-        catalog_path = Path("data/catalogs") / filename
+        from ideaspark.config.settings import get_settings
+        catalog_path = get_settings().data_dir / "catalogs" / filename
         if not catalog_path.exists():
             logger.warning(f"Catalog not found: {catalog_path}")
             return []
@@ -110,7 +111,7 @@ class PlanningAgent(BaseAgent):
         )
         
         logger.info(f"[{self.name}] Generating experiment plan for: {idea_id}")
-        response = self._call_llm(user_prompt)
+        response = self._call_llm_with_tools(user_prompt)
         
         # Parse response
         plan = self._parse_response(response, idea_id)
@@ -828,7 +829,7 @@ class PlanningAgent(BaseAgent):
         )
         
         logger.info(f"[{self.name}] Planning additional experiments based on feedback")
-        response = self._call_llm(user_prompt)
+        response = self._call_llm_with_tools(user_prompt)
         
         # Parse JSON response
         try:

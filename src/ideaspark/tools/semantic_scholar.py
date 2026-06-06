@@ -20,7 +20,9 @@ logger = logging.getLogger(__name__)
 
 
 def _is_retryable_error(exception):
-    """只对429和5xx错误进行重试"""
+    """只对429、5xx错误以及网络异常进行重试"""
+    if isinstance(exception, (httpx.TimeoutException, httpx.ConnectError)):
+        return True
     if isinstance(exception, httpx.HTTPStatusError):
         status = exception.response.status_code
         return status == 429 or status >= 500
@@ -73,6 +75,11 @@ class SemanticScholarClient:
         if self.api_key:
             headers["x-api-key"] = self.api_key
             self.REQUEST_INTERVAL = 0.5  # 有API Key时可以更快
+            self._max_retries = 5  # 有 Key 时允许更多重试
+            self._max_consecutive_429s = 5
+        else:
+            self._max_retries = 2  # 无 Key 时减少重试，避免长时间阻塞
+            self._max_consecutive_429s = 2  # 连续 2 次 429 即放弃
         
         self.client = httpx.Client(
             base_url=self.base_url,
@@ -90,8 +97,22 @@ class SemanticScholarClient:
         self._last_request_time = time.time()
     
     def _handle_429_response(self, response: httpx.Response):
-        """处理429响应，读取Retry-After头并自适应调整"""
+        """处理429响应，读取Retry-After头并自适应调整。
+        
+        当无 API key 且连续 429 次数超过阈值时，直接放弃重试。
+        """
         self._consecutive_429s += 1
+        
+        # 无 API Key 时，连续 429 达到阈值则快速放弃
+        if self._consecutive_429s >= self._max_consecutive_429s:
+            logger.warning(
+                f"Semantic Scholar 连续 {self._consecutive_429s} 次被限流，"
+                f"{'无API Key，' if not self.api_key else ''}"
+                f"放弃重试并返回空结果。"
+                f"{'建议配置 SEMANTIC_SCHOLAR_API_KEY 以提高速率限制。' if not self.api_key else ''}"
+            )
+            # 不再 sleep，直接让上层捕获并返回空结果
+            return
         
         # 读取 Retry-After 头
         retry_after = response.headers.get("Retry-After")
@@ -103,6 +124,10 @@ class SemanticScholarClient:
         else:
             # 没有 Retry-After 头时，根据连续 429 次数指数退避
             wait_time = min(10 * (2 ** (self._consecutive_429s - 1)), 300)
+        
+        # 无 API Key 时限制最大等待时间为 10 秒
+        if not self.api_key:
+            wait_time = min(wait_time, 10)
         
         # 自适应增加请求间隔
         self._adaptive_interval = min(self._adaptive_interval * 1.5, 30.0)
@@ -127,9 +152,12 @@ class SemanticScholarClient:
     @retry(
         stop=stop_after_attempt(5),
         wait=wait_random_exponential(multiplier=2, min=5, max=120),
-        retry=retry_if_exception_type(httpx.HTTPStatusError),
-        before_sleep=lambda retry_state: logger.info(
-            f"Retry attempt {retry_state.attempt_number}/5 after error"
+        retry=retry_if_exception_type(
+            (httpx.HTTPStatusError, httpx.TimeoutException, httpx.ConnectError)
+        ),
+        before_sleep=lambda retry_state: logger.warning(
+            f"Semantic Scholar请求失败 (尝试 {retry_state.attempt_number}/5): "
+            f"{retry_state.outcome.exception()}, 等待重试..."
         ),
         reraise=True,
     )
@@ -195,23 +223,35 @@ class SemanticScholarClient:
             self._reset_rate_limit()
             return papers
             
+        except httpx.TimeoutException as e:
+            logger.error(f"Semantic Scholar搜索超时（30秒）: {e}")
+            raise
+        except httpx.ConnectError as e:
+            logger.error(f"Semantic Scholar连接失败，请检查网络: {e}")
+            raise
         except httpx.HTTPStatusError as e:
             if e.response.status_code == 429:
                 self._handle_429_response(e.response)
+                # 如果连续 429 达到阈值，直接返回空结果而不是继续重试
+                if self._consecutive_429s >= self._max_consecutive_429s:
+                    return []
             elif e.response.status_code < 500:
                 # 4xx 错误（非429）不应重试，直接记录并返回空列表
-                logger.error(f"Client error {e.response.status_code} searching papers, not retrying")
+                logger.error(f"Semantic Scholar客户端错误 (HTTP {e.response.status_code}), 不重试")
                 return []
             else:
-                logger.error(f"Server error {e.response.status_code} searching papers")
+                logger.error(f"Semantic Scholar服务器错误 (HTTP {e.response.status_code})")
             raise
     
     @retry(
         stop=stop_after_attempt(5),
         wait=wait_random_exponential(multiplier=2, min=5, max=120),
-        retry=retry_if_exception_type(httpx.HTTPStatusError),
-        before_sleep=lambda retry_state: logger.info(
-            f"Retry attempt {retry_state.attempt_number}/5 after error"
+        retry=retry_if_exception_type(
+            (httpx.HTTPStatusError, httpx.TimeoutException, httpx.ConnectError)
+        ),
+        before_sleep=lambda retry_state: logger.warning(
+            f"Semantic Scholar请求失败 (尝试 {retry_state.attempt_number}/5): "
+            f"{retry_state.outcome.exception()}, 等待重试..."
         ),
         reraise=True,
     )
@@ -240,22 +280,31 @@ class SemanticScholarClient:
             
             self._reset_rate_limit()
             return self._parse_paper(data)
+        except httpx.TimeoutException as e:
+            logger.error(f"Semantic Scholar获取论文超时（30秒）: {e}")
+            raise
+        except httpx.ConnectError as e:
+            logger.error(f"Semantic Scholar连接失败，请检查网络: {e}")
+            raise
         except httpx.HTTPStatusError as e:
             if e.response.status_code == 429:
                 self._handle_429_response(e.response)
             elif e.response.status_code < 500:
                 # 4xx 错误（非429）不应重试
-                logger.error(f"Client error {e.response.status_code} getting paper, not retrying")
+                logger.error(f"Semantic Scholar客户端错误 (HTTP {e.response.status_code}), 不重试")
             else:
-                logger.error(f"Server error {e.response.status_code} getting paper")
+                logger.error(f"Semantic Scholar服务器错误 (HTTP {e.response.status_code})")
             raise
     
     @retry(
         stop=stop_after_attempt(5),
         wait=wait_random_exponential(multiplier=2, min=5, max=120),
-        retry=retry_if_exception_type(httpx.HTTPStatusError),
-        before_sleep=lambda retry_state: logger.info(
-            f"Retry attempt {retry_state.attempt_number}/5 after error"
+        retry=retry_if_exception_type(
+            (httpx.HTTPStatusError, httpx.TimeoutException, httpx.ConnectError)
+        ),
+        before_sleep=lambda retry_state: logger.warning(
+            f"Semantic Scholar请求失败 (尝试 {retry_state.attempt_number}/5): "
+            f"{retry_state.outcome.exception()}, 等待重试..."
         ),
         reraise=True,
     )
@@ -297,14 +346,23 @@ class SemanticScholarClient:
             
             self._reset_rate_limit()
             return papers
+        except httpx.TimeoutException as e:
+            logger.error(f"Semantic Scholar推荐请求超时（30秒）: {e}")
+            raise
+        except httpx.ConnectError as e:
+            logger.error(f"Semantic Scholar连接失败，请检查网络: {e}")
+            raise
         except httpx.HTTPStatusError as e:
             if e.response.status_code == 429:
                 self._handle_429_response(e.response)
+                # 如果连续 429 达到阈值，直接返回空结果而不是继续重试
+                if self._consecutive_429s >= self._max_consecutive_429s:
+                    return []
             elif e.response.status_code < 500:
                 # 4xx 错误（非429）不应重试
-                logger.error(f"Client error {e.response.status_code} finding similar papers, not retrying")
+                logger.error(f"Semantic Scholar客户端错误 (HTTP {e.response.status_code}), 不重试")
             else:
-                logger.error(f"Server error {e.response.status_code} finding similar papers")
+                logger.error(f"Semantic Scholar服务器错误 (HTTP {e.response.status_code})")
             raise
 
     def search_discipline_papers(
@@ -378,6 +436,10 @@ class SemanticScholarClient:
             except httpx.HTTPStatusError as e:
                 if e.response.status_code == 429:
                     self._handle_429_response(e.response)
+                    # 连续限流达到阈值，停止后续查询
+                    if self._consecutive_429s >= self._max_consecutive_429s:
+                        logger.warning("连续限流达到阈值，停止后续查询")
+                        break
                     continue
                 raise
 

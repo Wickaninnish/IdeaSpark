@@ -13,7 +13,9 @@ from tenacity import (
     retry,
     retry_if_exception_type,
     stop_after_attempt,
+    wait_exponential,
     wait_random_exponential,
+    before_sleep_log,
 )
 
 from ideaspark.config.settings import get_settings
@@ -94,8 +96,15 @@ class TavilyClient:
 
     @retry(
         stop=stop_after_attempt(3),
-        wait=wait_random_exponential(multiplier=1, min=2, max=30),
-        retry=retry_if_exception_type(httpx.HTTPStatusError),
+        wait=wait_exponential(multiplier=2, min=2, max=8),
+        retry=retry_if_exception_type(
+            (httpx.HTTPStatusError, httpx.TimeoutException, httpx.ConnectError)
+        ),
+        before_sleep=lambda retry_state: logger.warning(
+            f"Tavily请求失败 (尝试 {retry_state.attempt_number}/3): "
+            f"{retry_state.outcome.exception()}, "
+            f"{retry_state.next_action.sleep}秒后重试..."
+        ),
         reraise=True,
     )
     def search_papers(
@@ -161,9 +170,22 @@ class TavilyClient:
 
         logger.info(f"Tavily search: query='{query}', max_results={max_results}")
 
-        response = self.client.post("/search", json=payload)
-        response.raise_for_status()
-        data = response.json()
+        try:
+            response = self.client.post("/search", json=payload)
+            response.raise_for_status()
+            data = response.json()
+        except httpx.TimeoutException as e:
+            logger.error(f"Tavily搜索超时（30秒）: {e}")
+            raise
+        except httpx.ConnectError as e:
+            logger.error(f"Tavily连接失败，请检查网络: {e}")
+            raise
+        except httpx.HTTPStatusError as e:
+            logger.error(
+                f"Tavily API返回错误 (HTTP {e.response.status_code}): "
+                f"{e.response.text[:200]}"
+            )
+            raise
 
         # 记录API调用
         self.usage_tracker.record_call("tavily")

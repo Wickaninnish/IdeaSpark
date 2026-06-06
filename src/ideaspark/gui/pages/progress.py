@@ -3,10 +3,13 @@
 import asyncio
 import csv
 import io
+import logging
 from typing import Optional
 from urllib.parse import parse_qs
 
 from nicegui import app, ui
+
+logger = logging.getLogger(__name__)
 
 from ideaspark.gui.state import (
     GUIWorkflowRunner,
@@ -32,6 +35,9 @@ class ProgressPage:
         self.card_view_container: Optional[ui.scroll_area] = None
         self.table_view_container: Optional[ui.column] = None
         self.current_view: str = "card"  # "card" or "table"
+        self._completion_notified: bool = False
+        self._error_shown: bool = False
+        self._action_checked: bool = False
         
         self._build_ui()
         
@@ -46,7 +52,30 @@ class ProgressPage:
     
     def _build_ui(self):
         """Build the progress page UI with responsive design."""
-        with ui.column().classes("w-full gap-4"):
+        # Loading overlay - shown during initialization
+        self.loading_container = ui.column().classes("items-center justify-center w-full py-8")
+        with self.loading_container:
+            ui.spinner("dots", size="xl")
+            ui.label("正在初始化工作流...").classes("text-gray-500 mt-4")
+        
+        # Idle state container - shown when no workflow is running
+        self.idle_container = ui.column().classes("items-center justify-center w-full py-16")
+        self.idle_container.set_visibility(False)
+        with self.idle_container:
+            ui.icon("hourglass_empty", size="xl").classes("text-gray-300")
+            ui.label("暂无运行中的工作流").classes("text-xl font-medium text-gray-500 mt-4")
+            ui.label("请前往首页配置研究参数并启动工作流").classes("text-sm text-gray-400 mt-2")
+            ui.button(
+                "前往首页",
+                icon="home",
+                on_click=lambda: ui.navigate.to("/")
+            ).props("unelevated color=primary").classes("mt-6")
+        
+        # Main progress content - hidden until workflow starts
+        self.main_content = ui.column().classes("w-full gap-4")
+        self.main_content.set_visibility(False)
+        
+        with self.main_content:
             # Header with status
             self._build_header_section()
             
@@ -64,6 +93,9 @@ class ProgressPage:
             
             # Control buttons
             self._build_control_section()
+        
+        # Error dialog (pre-built, opened on demand)
+        self._build_error_dialog()
     
     def _build_header_section(self):
         """Build compact header with status and progress."""
@@ -251,14 +283,19 @@ class ProgressPage:
                     ui.timer(0.1, lambda: self._start_update_knowledge(), once=True)
                 elif action == "resume":
                     ui.timer(0.1, lambda: self._resume_from_checkpoint(), once=True)
+            else:
+                # No action found - if workflow is idle, show idle state immediately
+                if self.runner.progress.status == WorkflowStatus.IDLE:
+                    self._show_idle_state()
         except Exception:
             pass
+        finally:
+            self._action_checked = True
     
     async def _start_workflow(self):
         """Start the research workflow."""
         config = app.storage.user.get("research_config", {})
-        # Debug: print config to console
-        print(f"[DEBUG] research_config: {config}")
+        logger.debug(f"research_config: {config}")
         domain = config.get("domain", "")
         if not domain:
             ui.notify("未找到研究方向，请返回首页重新输入", type="negative")
@@ -267,12 +304,19 @@ class ProgressPage:
         score_threshold = config.get("score_threshold", 4.0)
         
         await asyncio.sleep(0.5)  # Small delay for better user experience
-        if self.runner.start(domain, max_iterations, score_threshold):
+        started = self.runner.start(domain, max_iterations, score_threshold)
+        if started:
             self._log(f"工作流已启动: {domain}")
             ui.notify(f"工作流已启动: {domain}", type="positive")
             self._update_button_states()
         else:
-            ui.notify("工作流已在运行中", type="warning")
+            progress = self.runner.progress
+            # 如果是错误状态，提示具体错误
+            if progress.status == WorkflowStatus.ERROR and progress.error_message:
+                ui.notify(progress.error_message, type="negative")
+                self._show_error_dialog(progress.error_message)
+            else:
+                ui.notify("工作流已在运行中", type="warning")
     
     async def _start_update_knowledge(self):
         """Start survey-driven knowledge base update."""
@@ -336,6 +380,29 @@ class ProgressPage:
         if self.log_area:
             self.log_area.push(message)
     
+    def _build_error_dialog(self):
+        """Pre-build error dialog for workflow failures."""
+        self._error_dialog = ui.dialog()
+        self._error_card = None
+    
+    def _show_error_dialog(self, error_message: str):
+        """Show the error dialog with the given message."""
+        with ui.dialog() as dialog, ui.card().classes("w-96"):
+            ui.label("工作流执行出错").classes("text-xl font-bold text-red-600")
+            ui.label(error_message).classes("text-gray-700 my-4")
+            with ui.row().classes("w-full justify-end gap-2"):
+                ui.button("查看日志", on_click=lambda: dialog.close()).props("flat")
+                ui.button("返回首页", on_click=lambda: ui.navigate.to("/")).props("outline")
+                ui.button("重试", on_click=lambda: self._retry_workflow(dialog)).props("color=primary")
+        dialog.open()
+    
+    async def _retry_workflow(self, dialog):
+        """Retry the workflow after an error."""
+        dialog.close()
+        self._error_shown = False
+        self._completion_notified = False
+        await self._start_workflow()
+    
     def _on_progress_update(self, progress: ProgressInfo):
         """Callback for progress updates from runner."""
         pass
@@ -375,9 +442,38 @@ class ProgressPage:
         # 默认返回 runner 报告的 phase
         return progress.phase
     
+    def _show_idle_state(self):
+        """Show the idle state when no workflow is running."""
+        self.loading_container.set_visibility(False)
+        self.idle_container.set_visibility(True)
+        self.main_content.set_visibility(False)
+    
     def _update_ui(self):
         """Periodic UI update."""
         progress = self.runner.progress
+        
+        # Toggle loading/main content visibility
+        is_active = progress.status not in (WorkflowStatus.IDLE,)
+        if is_active:
+            if self.loading_container.visible or self.idle_container.visible:
+                self.loading_container.set_visibility(False)
+                self.idle_container.set_visibility(False)
+                self.main_content.set_visibility(True)
+        
+        # Detect completion
+        if progress.status == WorkflowStatus.COMPLETED and not self._completion_notified:
+            self._completion_notified = True
+            ui.notify("研究工作流已完成！", type="positive", position="top")
+        
+        # Detect error (show dialog only once)
+        if progress.status == WorkflowStatus.ERROR and not self._error_shown:
+            self._error_shown = True
+            error_msg = (
+                progress.error_message  # 优先用后端提供的错误信息
+                or progress.current_step
+                or "未知错误"
+            )
+            self._show_error_dialog(error_msg)
         
         # Update status
         status_map = {
@@ -534,17 +630,21 @@ class ProgressPage:
             rows = []
             for iter_info in progress.iteration_history:
                 # Get painpoint description
-                painpoint = iter_info.get("painpoint", "-")
+                painpoint = iter_info.get("painpoint") or "-"
                 if isinstance(painpoint, dict):
-                    painpoint = painpoint.get("description", "-")
+                    painpoint = painpoint.get("description") or "-"
+                
+                idea_title_raw = iter_info.get("idea_title") or "N/A"
+                score_val = iter_info.get("score")
+                feasibility_val = iter_info.get("feasibility_score")
                 
                 row = {
                     "index": iter_info.get("index", 0),
                     "painpoint": str(painpoint)[:30] + "..." if len(str(painpoint)) > 30 else str(painpoint),
-                    "idea_title": iter_info.get("idea_title", "-")[:40] + "..." if len(iter_info.get("idea_title", "")) > 40 else iter_info.get("idea_title", "-"),
-                    "score": f"{iter_info.get('score', 0):.1f}",
-                    "feasibility_score": f"{iter_info.get('feasibility_score', 0):.1f}",
-                    "decision": iter_info.get("decision", "pending"),
+                    "idea_title": idea_title_raw[:40] + "..." if len(idea_title_raw) > 40 else idea_title_raw,
+                    "score": f"{score_val:.1f}" if score_val else "--",
+                    "feasibility_score": f"{feasibility_val:.1f}" if feasibility_val else "--",
+                    "decision": iter_info.get("decision") or "未知",
                 }
                 rows.append(row)
             
@@ -581,8 +681,8 @@ class ProgressPage:
                     on_click=lambda: self._export_csv(rows)
                 ).props("flat dense").classes("text-primary")
     
-    def _export_csv(self, rows: list):
-        """Export iteration history to CSV file."""
+    async def _export_csv(self, rows: list):
+        """Export iteration history to CSV file (with save dialog)."""
         try:
             output = io.StringIO()
             writer = csv.writer(output)
@@ -601,12 +701,46 @@ class ProgressPage:
                     row["decision"],
                 ])
             
-            # Get CSV content and trigger download
-            csv_content = output.getvalue()
+            csv_bytes = output.getvalue().encode("utf-8-sig")
             output.close()
             
-            ui.download(csv_content.encode("utf-8-sig"), "iteration_history.csv")
-            ui.notify("CSV 导出成功", type="positive")
+            default_name = "iteration_history.csv"
+
+            # 使用 tkinter 弹出“另存为”对话框（避免 pywebview 多进程 pickle 问题）
+            def _ask_save_path() -> str:
+                try:
+                    import tkinter as tk
+                    from tkinter import filedialog
+                    root = tk.Tk()
+                    root.withdraw()
+                    root.attributes("-topmost", True)
+                    path = filedialog.asksaveasfilename(
+                        title="导出 CSV",
+                        initialfile=default_name,
+                        defaultextension=".csv",
+                        filetypes=[("CSV", "*.csv"), ("所有文件", "*.*")],
+                    )
+                    root.destroy()
+                    return path or ""
+                except Exception:
+                    return ""
+
+            import asyncio
+            path = await asyncio.to_thread(_ask_save_path)
+
+            if not path:
+                ui.notify("已取消导出", type="info")
+                return
+
+            try:
+                from pathlib import Path as _Path
+                _Path(path).write_bytes(csv_bytes)
+                ui.notify(f"已保存到: {path}", type="positive")
+            except Exception as e:
+                logger.error(f"Write CSV failed: {e}")
+                # 写入失败时回退到浏览器下载
+                ui.download(csv_bytes, default_name)
+                ui.notify("文件写入失败，已触发浏览器下载", type="warning")
         except Exception as e:
             ui.notify(f"导出失败: {e}", type="negative")
     
@@ -649,23 +783,23 @@ class ProgressPage:
     def _create_iteration_card(self, iter_info: dict, is_current: bool = False):
         """Create a single iteration card with expandable details."""
         index = iter_info.get("index", 0)
-        idea_title = iter_info.get("idea_title", "-")
-        score = iter_info.get("score", 0)
-        decision = iter_info.get("decision", "pending")
-        status = iter_info.get("status", "completed")
+        idea_title = iter_info.get("idea_title") or "N/A"
+        score = iter_info.get("score") or 0
+        decision = iter_info.get("decision") or "未知"
+        status = iter_info.get("status") or "completed"
         
-        # Extended data
-        hypothesis = iter_info.get("idea_hypothesis", "")
-        key_components = iter_info.get("idea_key_components", [])
-        painpoint = iter_info.get("painpoint", "")
-        novelty_score = iter_info.get("novelty_score", 0.0)
-        review_comments = iter_info.get("review_comments", "")
-        review_strengths = iter_info.get("review_strengths", [])
-        review_weaknesses = iter_info.get("review_weaknesses", [])
-        review_suggestions = iter_info.get("review_suggestions", [])
-        feasibility_score = iter_info.get("feasibility_score", 0.0)
-        feasibility_analysis = iter_info.get("feasibility_analysis", "")
-        decision_reasons = iter_info.get("decision_reasons", [])
+        # Extended data with fallback
+        hypothesis = iter_info.get("idea_hypothesis") or ""
+        key_components = iter_info.get("idea_key_components") or []
+        painpoint = iter_info.get("painpoint") or "N/A"
+        novelty_score = iter_info.get("novelty_score") or 0.0
+        review_comments = iter_info.get("review_comments") or ""
+        review_strengths = iter_info.get("review_strengths") or []
+        review_weaknesses = iter_info.get("review_weaknesses") or []
+        review_suggestions = iter_info.get("review_suggestions") or []
+        feasibility_score = iter_info.get("feasibility_score") or 0.0
+        feasibility_analysis = iter_info.get("feasibility_analysis") or ""
+        decision_reasons = iter_info.get("decision_reasons") or []
         
         # Display title (CSS line-clamp handles overflow)
         display_title = idea_title

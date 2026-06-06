@@ -63,7 +63,7 @@ class Settings(BaseSettings):
         description="DeepSeek API Base URL"
     )
     deepseek_model: str = Field(
-        default="deepseek-reasoner",
+        default="deepseek-v4-pro",
         description="DeepSeek model name"
     )
 
@@ -104,6 +104,82 @@ class Settings(BaseSettings):
     tavily_monthly_quota: int = Field(
         default=1000,
         description="Tavily API monthly call quota"
+    )
+    
+    # GitHub API Configuration
+    github_token: str = Field(
+        default="",
+        description="GitHub API Token (optional, increases rate limit)"
+    )
+    
+    # OpenAlex API Configuration
+    openalex_api_key: str = Field(
+        default="",
+        description="OpenAlex API Key (free at openalex.org/settings/api)"
+    )
+    openalex_email: str = Field(
+        default="",
+        description="Email for OpenAlex polite pool (recommended, improves rate limit to 10 req/s)"
+    )
+
+    # Papers With Code API Configuration
+    pwc_api_url: str = Field(
+        default="https://paperswithcode.com/api/v1",
+        description="Papers With Code API base URL"
+    )
+    
+    # arXiv Configuration
+    arxiv_max_results: int = Field(
+        default=20,
+        description="arXiv maximum results per query"
+    )
+    arxiv_categories: list[str] = Field(
+        default=["cs.CV", "cs.AI", "cs.LG"],
+        description="arXiv categories to search"
+    )
+    
+    # DuckDuckGo Configuration
+    duckduckgo_enabled: bool = Field(
+        default=True,
+        description="Enable DuckDuckGo free web search"
+    )
+    duckduckgo_max_results: int = Field(
+        default=10,
+        description="DuckDuckGo maximum results per query"
+    )
+    
+    # Research Memory Configuration
+    memory_auto_ingest: bool = Field(
+        default=True,
+        description="Enable automatic ingestion of search results, ideas, reviews into memory"
+    )
+    memory_max_entries: int = Field(
+        default=10000,
+        description="Maximum memory entries in vector store"
+    )
+    
+    # Retriever Configuration
+    retriever_cache_enabled: bool = Field(
+        default=True,
+        description="Enable retriever-level caching"
+    )
+    retriever_confidence_threshold: float = Field(
+        default=0.5,
+        description="Minimum confidence threshold for retriever results"
+    )
+    
+    # Agentic Search Configuration
+    agent_search_enabled: bool = Field(
+        default=True,
+        description="Whether to enable Agent autonomous search (tool calling)"
+    )
+    agent_max_tool_rounds: int = Field(
+        default=3,
+        description="Maximum tool call rounds per Agent invocation"
+    )
+    search_cache_ttl_hours: int = Field(
+        default=24,
+        description="Search cache TTL in hours"
     )
     
     # Paper Search Provider: "semantic_scholar", "tavily", or "auto"
@@ -165,6 +241,20 @@ class Settings(BaseSettings):
     paper_count: int = Field(default=50, description="Number of papers to fetch")
     retrieve_top_k: int = Field(default=5, description="Number of papers to retrieve for idea generation")
     
+    # CRAG Retrieval Evaluation Configuration
+    crag_enabled: bool = Field(
+        default=True,
+        description="Whether to enable CRAG retrieval quality evaluation"
+    )
+    crag_upper_threshold: float = Field(
+        default=0.5,
+        description="CRAG upper threshold: above this score, retrieval is deemed CORRECT"
+    )
+    crag_lower_threshold: float = Field(
+        default=-0.5,
+        description="CRAG lower threshold: below this score, triggers Web search fallback"
+    )
+    
     # Retry Configuration
     max_retries: int = Field(default=3, description="Maximum retries for API calls")
     retry_delay: float = Field(default=1.0, description="Initial retry delay in seconds")
@@ -207,15 +297,28 @@ class Settings(BaseSettings):
     
     def model_post_init(self, __context) -> None:
         """Initialize path defaults after model creation."""
-        # Set default paths based on app root if not specified
-        if self.data_dir is None:
-            object.__setattr__(self, 'data_dir', get_default_data_dir())
-        if self.experiments_dir is None:
-            object.__setattr__(self, 'experiments_dir', get_default_experiments_dir())
-        if self.log_dir is None:
-            object.__setattr__(self, 'log_dir', get_default_log_dir())
-        if self.chroma_persist_dir is None:
-            object.__setattr__(self, 'chroma_persist_dir', self.data_dir / "vectordb")
+        app_root = get_app_root()
+
+        def _resolve(path: Optional[Path], default: Path) -> Path:
+            """Resolve a path: None -> default; relative -> app_root-relative; absolute -> unchanged."""
+            if path is None:
+                return default
+            p = Path(path)
+            if not p.is_absolute():
+                p = (app_root / p).resolve()
+            return p
+
+        # Set default paths based on app root if not specified;
+        # resolve any relative path (e.g. from .env like "./data/vectordb") against app_root,
+        # so results are independent of the current working directory.
+        object.__setattr__(self, 'data_dir', _resolve(self.data_dir, get_default_data_dir()))
+        object.__setattr__(self, 'experiments_dir', _resolve(self.experiments_dir, get_default_experiments_dir()))
+        object.__setattr__(self, 'log_dir', _resolve(self.log_dir, get_default_log_dir()))
+        object.__setattr__(
+            self,
+            'chroma_persist_dir',
+            _resolve(self.chroma_persist_dir, self.data_dir / "vectordb"),
+        )
     
     @property
     def papers_dir(self) -> Path:

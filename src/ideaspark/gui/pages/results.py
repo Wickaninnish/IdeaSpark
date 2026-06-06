@@ -1,12 +1,18 @@
 """Results page component for IdeaSpark GUI - Research output visualization."""
 
+import io
 import json
+import logging
+import zipfile
+from datetime import datetime
 from pathlib import Path
 from typing import Optional
 
 from nicegui import app, ui
 
 from ideaspark.gui.design_system import DesignSystem
+
+logger = logging.getLogger(__name__)
 
 
 class ResultsPage:
@@ -152,6 +158,11 @@ class ResultsPage:
                     # Right: Action buttons
                     with ui.row().classes("gap-2"):
                         ui.button(
+                            "导出全部",
+                            icon="download",
+                            on_click=lambda: self._export_all()
+                        ).props("unelevated color=primary").tooltip("导出完整研究报告（Markdown + JSON）")
+                        ui.button(
                             "刷新",
                             icon="refresh",
                             on_click=self._refresh
@@ -190,12 +201,33 @@ class ResultsPage:
         
         with ui.tab_panels(tabs, value="创意想法").classes("w-full mt-2"):
             with ui.tab_panel("创意想法"):
+                if self.state:
+                    with ui.row().classes("w-full justify-end mb-2"):
+                        ui.button(
+                            "导出创意想法",
+                            icon="download",
+                            on_click=lambda: self._export_ideas_md()
+                        ).props("flat dense").classes("text-primary")
                 self._build_ideas_section()
             
             with ui.tab_panel("实验方案"):
+                if self.state:
+                    with ui.row().classes("w-full justify-end mb-2"):
+                        ui.button(
+                            "导出实验方案",
+                            icon="download",
+                            on_click=lambda: self._export_experiment_md()
+                        ).props("flat dense").classes("text-primary")
                 self._build_experiment_section()
             
             with ui.tab_panel("参考文献"):
+                if self.state:
+                    with ui.row().classes("w-full justify-end mb-2"):
+                        ui.button(
+                            "导出参考文献",
+                            icon="download",
+                            on_click=lambda: self._export_references_md()
+                        ).props("flat dense").classes("text-primary")
                 self._build_references_section()
     
     def _build_ideas_section(self):
@@ -497,6 +529,26 @@ class ResultsPage:
                 except Exception as e:
                     ui.label(f"加载失败: {e}").classes("text-red-500 py-4")
     
+    def _normalize_paper(self, paper: dict) -> dict:
+        """Normalize paper dict to ensure top-level fields for display.
+        
+        Handles both formats:
+        - API papers: {"title": ..., "authors": ..., ...} (top-level)
+        - Vector store papers: {"metadata": {"title": ..., ...}, "document": ...} (nested)
+        """
+        if not isinstance(paper, dict):
+            return {}
+        metadata = paper.get("metadata", {})
+        return {
+            "title": paper.get("title") or metadata.get("title", "未知标题"),
+            "authors": paper.get("authors") or metadata.get("authors", []),
+            "venue": paper.get("venue") or metadata.get("venue", ""),
+            "year": paper.get("year") or metadata.get("year", ""),
+            "url": paper.get("url") or metadata.get("url", ""),
+            "abstract": paper.get("abstract") or metadata.get("abstract", ""),
+            "citation_count": paper.get("citation_count") or metadata.get("citation_count", 0),
+        }
+
     def _build_references_section(self):
         """Build the references section showing papers retrieved during ideation."""
         with ui.card().classes("w-full shadow-md border border-gray-200"):
@@ -523,6 +575,9 @@ class ResultsPage:
                         for i, paper in enumerate(retrieved_papers, 1):
                             if not isinstance(paper, dict):
                                 continue
+                            
+                            # Normalize paper format (handles both vector store and API formats)
+                            paper = self._normalize_paper(paper)
                             
                             with ui.card().classes("w-full border border-gray-200 rounded-lg overflow-hidden"):
                                 with ui.card_section().classes("p-4"):
@@ -577,3 +632,369 @@ class ResultsPage:
                 
                 except Exception as e:
                     ui.label(f"加载参考文献失败: {e}").classes("text-red-500 py-4")
+
+    # ─── 导出功能 ────────────────────────────────────────────────
+
+    def _export_timestamp(self) -> str:
+        """Return a compact timestamp for file names."""
+        return datetime.now().strftime("%Y%m%d_%H%M%S")
+
+    async def _save_bytes(
+        self,
+        data: bytes,
+        default_filename: str,
+        file_types: list[tuple[str, str]],
+    ) -> bool:
+        """
+        弹出“另存为”对话框让用户选择保存位置。
+        使用 tkinter.filedialog 避免 pywebview 多进程 pickle 问题。
+        若 tkinter 不可用则回退到 ui.download()。
+        
+        Args:
+            data: 要保存的字节内容
+            default_filename: 默认文件名
+            file_types: tkinter 格式的文件类型列表，如 [("Markdown", "*.md"), ("All files", "*.*")]
+        """
+        import asyncio
+
+        def _ask_save_path() -> str:
+            """Run tkinter save dialog in thread (avoids blocking event loop)."""
+            try:
+                import tkinter as tk
+                from tkinter import filedialog
+                root = tk.Tk()
+                root.withdraw()
+                # 确保对话框显示在最前面（不被 pywebview 窗口遮挡）
+                root.attributes("-topmost", True)
+                # 提取默认扩展名
+                default_ext = ""
+                if file_types and file_types[0][1] != "*.*":
+                    default_ext = file_types[0][1].lstrip("*")
+                path = filedialog.asksaveasfilename(
+                    title="导出文件",
+                    initialfile=default_filename,
+                    defaultextension=default_ext,
+                    filetypes=file_types,
+                )
+                root.destroy()
+                return path or ""
+            except Exception:
+                return ""
+
+        # 在线程中运行 tkinter 对话框，不阻塞异步循环
+        path = await asyncio.to_thread(_ask_save_path)
+
+        if not path:
+            ui.notify("已取消导出", type="info")
+            return False
+
+        try:
+            Path(path).write_bytes(data)
+            ui.notify(f"已保存到: {path}", type="positive")
+            return True
+        except Exception as e:
+            logger.error(f"Write file failed: {e}")
+            # 写入失败时回退到浏览器下载
+            ui.download(data, default_filename)
+            ui.notify("文件写入失败，已触发浏览器下载", type="warning")
+            return True
+
+    # ---------- 单项导出 ----------
+
+    async def _export_ideas_md(self):
+        """Export ideas section as Markdown."""
+        if not self.state:
+            ui.notify("暂无数据可导出", type="warning")
+            return
+        try:
+            md = self._build_ideas_markdown()
+            await self._save_bytes(
+                md.encode("utf-8"),
+                f"ideas_{self._export_timestamp()}.md",
+                [("Markdown", "*.md"), ("所有文件", "*.*")],
+            )
+        except Exception as e:
+            ui.notify(f"导出失败: {e}", type="negative")
+
+    async def _export_experiment_md(self):
+        """Export experiment plan as Markdown."""
+        if not self.state:
+            ui.notify("暂无数据可导出", type="warning")
+            return
+        try:
+            md = self._build_experiment_markdown()
+            await self._save_bytes(
+                md.encode("utf-8"),
+                f"experiment_{self._export_timestamp()}.md",
+                [("Markdown", "*.md"), ("所有文件", "*.*")],
+            )
+        except Exception as e:
+            ui.notify(f"导出失败: {e}", type="negative")
+
+    async def _export_references_md(self):
+        """Export references as Markdown."""
+        if not self.state:
+            ui.notify("暂无数据可导出", type="warning")
+            return
+        try:
+            md = self._build_references_markdown()
+            await self._save_bytes(
+                md.encode("utf-8"),
+                f"references_{self._export_timestamp()}.md",
+                [("Markdown", "*.md"), ("所有文件", "*.*")],
+            )
+        except Exception as e:
+            ui.notify(f"导出失败: {e}", type="negative")
+
+    # ---------- 一键导出全部 ----------
+
+    async def _export_all(self):
+        """Export complete research report as a ZIP (Markdown + JSON)."""
+        if not self.state:
+            ui.notify("暂无数据可导出", type="warning")
+            return
+        try:
+            ts = self._export_timestamp()
+            buf = io.BytesIO()
+            with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+                # 1) 完整 Markdown 报告
+                full_md = self._build_full_report_markdown()
+                zf.writestr(f"research_report_{ts}.md", full_md.encode("utf-8"))
+
+                # 2) 分项 Markdown
+                zf.writestr("ideas.md", self._build_ideas_markdown().encode("utf-8"))
+                zf.writestr("experiment.md", self._build_experiment_markdown().encode("utf-8"))
+                zf.writestr("references.md", self._build_references_markdown().encode("utf-8"))
+
+                # 3) 原始 JSON 状态
+                state_json = json.dumps(self.state, ensure_ascii=False, indent=2, default=str)
+                zf.writestr("raw_state.json", state_json.encode("utf-8"))
+
+                # 4) 代码脚手架（如有）
+                code_scaffold = self.state.get("code_scaffold", "")
+                if code_scaffold:
+                    zf.writestr("code_scaffold.py", code_scaffold.encode("utf-8"))
+
+            buf.seek(0)
+            await self._save_bytes(
+                buf.getvalue(),
+                f"IdeaSpark_report_{ts}.zip",
+                [("Zip 压缩包", "*.zip"), ("所有文件", "*.*")],
+            )
+        except Exception as e:
+            ui.notify(f"导出失败: {e}", type="negative")
+
+    # ─── Markdown 构建工具 ─────────────────────────────────────
+
+    def _build_ideas_markdown(self) -> str:
+        """Build Markdown content for the ideas section."""
+        lines: list[str] = ["# 创意想法\n"]
+        state = self.state or {}
+
+        # 最终想法
+        final_idea = state.get("final_idea")
+        if final_idea:
+            if hasattr(final_idea, "to_dict"):
+                final_idea = final_idea.to_dict()
+            elif not isinstance(final_idea, dict):
+                final_idea = dict(final_idea) if hasattr(final_idea, "__dict__") else {}
+            lines.append("## 最终选定想法\n")
+            lines.append(f"**标题:** {final_idea.get('title', 'N/A')}\n")
+            if final_idea.get("painpoint"):
+                lines.append(f"**痛点:** {final_idea['painpoint']}\n")
+            if final_idea.get("hypothesis"):
+                lines.append(f"### 假设\n{final_idea['hypothesis']}\n")
+            if final_idea.get("transferred_method"):
+                lines.append(f"**迁移方法:** {final_idea['transferred_method']}\n")
+            if final_idea.get("source_domain"):
+                lines.append(f"**来源领域:** {final_idea['source_domain']}\n")
+            if final_idea.get("expected_gain"):
+                lines.append(f"**预期收益:** {final_idea['expected_gain']}\n")
+            comps = final_idea.get("key_components", [])
+            if comps:
+                lines.append("### 关键组件\n")
+                for c in comps:
+                    lines.append(f"- {c}")
+                lines.append("")
+
+        # 评审结果
+        final_review = state.get("final_review")
+        if final_review:
+            if hasattr(final_review, "to_dict"):
+                final_review = final_review.to_dict()
+            elif not isinstance(final_review, dict):
+                final_review = dict(final_review) if hasattr(final_review, "__dict__") else {}
+            lines.append("## 评审结果\n")
+            lines.append(f"- **总分:** {final_review.get('overall_score', 0):.1f}")
+            lines.append(f"- **决策:** {final_review.get('decision', 'N/A')}")
+            lines.append(f"- **创新性:** {final_review.get('novelty_score', 0):.1f}")
+            lines.append(f"- **可行性:** {final_review.get('feasibility_score', 0):.1f}")
+            lines.append(f"- **影响力:** {final_review.get('impact_score', 0):.1f}")
+            lines.append(f"- **实验性:** {final_review.get('experiment_score', 0):.1f}\n")
+            if final_review.get("comments"):
+                lines.append(f"### 评审意见\n{final_review['comments']}\n")
+            for label, key in [("\u4f18\u70b9", "strengths"), ("\u7f3a\u70b9", "weaknesses"), ("\u5efa\u8bae", "suggestions")]:
+                items = final_review.get(key, [])
+                if items:
+                    lines.append(f"### {label}\n")
+                    for s in items:
+                        lines.append(f"- {s}")
+                    lines.append("")
+
+        # 研究提案
+        proposal_md = state.get("proposal_markdown", "")
+        if proposal_md:
+            lines.append("## 研究提案\n")
+            lines.append(proposal_md)
+            lines.append("")
+
+        # 决策摘要
+        metrics = state.get("evaluation_metrics", {})
+        reasons = state.get("decision_reason", [])
+        if metrics or reasons:
+            lines.append("## 决策摘要\n")
+            if metrics:
+                for k, v in metrics.items():
+                    lines.append(f"- **{k.replace('_', ' ').title()}:** {v}")
+                lines.append("")
+            if reasons:
+                lines.append("### 决策原因\n")
+                for r in reasons:
+                    lines.append(f"- {r}")
+                lines.append("")
+
+        return "\n".join(lines)
+
+    def _build_experiment_markdown(self) -> str:
+        """Build Markdown content for the experiment plan."""
+        lines: list[str] = ["# 实验方案\n"]
+        state = self.state or {}
+        plan = state.get("experiment_plan")
+
+        if plan and isinstance(plan, dict):
+            if plan.get("objective"):
+                lines.append(f"## 实验目标\n{plan['objective']}\n")
+
+            datasets = plan.get("datasets", [])
+            if datasets:
+                lines.append("## 数据集\n")
+                for ds in datasets:
+                    name = ds.get("name", "N/A")
+                    resolution = ds.get("resolution", "")
+                    url = ds.get("download_url", "")
+                    lines.append(f"- **{name}**")
+                    if resolution:
+                        lines.append(f"  - 分辨率: {resolution}")
+                    if url:
+                        lines.append(f"  - 下载: {url}")
+                lines.append("")
+
+            if plan.get("proposed_method"):
+                lines.append(f"## 提出的方法\n{plan['proposed_method']}\n")
+
+            baselines = plan.get("baselines", [])
+            if baselines:
+                lines.append("## 基线方法\n")
+                for bl in baselines:
+                    lines.append(f"- {bl}")
+                lines.append("")
+
+            metrics = plan.get("metrics", [])
+            if metrics:
+                lines.append("## 评估指标\n")
+                lines.append("| 指标 | 公式 | 主要指标 |")
+                lines.append("|------|------|----------|")
+                for m in metrics:
+                    primary = "✓" if m.get("is_primary") else ""
+                    lines.append(f"| {m.get('name', '')} | {m.get('formula', '')} | {primary} |")
+                lines.append("")
+
+            steps = plan.get("implementation_steps", [])
+            if steps:
+                lines.append("## 实现步骤\n")
+                for i, step in enumerate(steps, 1):
+                    lines.append(f"{i}. {step}")
+                lines.append("")
+
+            if plan.get("expected_results"):
+                lines.append(f"## 预期结果\n{plan['expected_results']}\n")
+
+        # experiment_plan_markdown
+        exp_md = state.get("experiment_plan_markdown", "")
+        if exp_md:
+            lines.append("---\n")
+            lines.append("## 实验方案 (Markdown)\n")
+            lines.append(exp_md)
+            lines.append("")
+
+        # 代码脚手架
+        code_scaffold = state.get("code_scaffold", "")
+        if code_scaffold:
+            lines.append("## 代码脚手架\n")
+            lines.append("```python")
+            lines.append(code_scaffold)
+            lines.append("```\n")
+
+        if not plan and not exp_md and not code_scaffold:
+            lines.append("暂无实验方案数据。\n")
+
+        return "\n".join(lines)
+
+    def _build_references_markdown(self) -> str:
+        """Build Markdown content for the references."""
+        lines: list[str] = ["# 参考文献\n"]
+        state = self.state or {}
+        papers = state.get("retrieved_papers", [])
+        if not papers:
+            lines.append("暂无参考文献。\n")
+            return "\n".join(lines)
+
+        lines.append(f"共检索到 {len(papers)} 篇论文。\n")
+        for i, paper in enumerate(papers, 1):
+            if not isinstance(paper, dict):
+                continue
+            paper = self._normalize_paper(paper)
+            title = paper.get("title", "未知标题")
+            lines.append(f"## [{i}] {title}\n")
+
+            authors = paper.get("authors", [])
+            if authors:
+                if isinstance(authors, str):
+                    lines.append(f"**作者:** {authors}\n")
+                else:
+                    lines.append(f"**作者:** {', '.join(authors)}\n")
+
+            year = paper.get("year", "")
+            venue = paper.get("venue", "")
+            meta = []
+            if year:
+                meta.append(f"年份: {year}")
+            if venue:
+                meta.append(f"会议/期刊: {venue}")
+            if meta:
+                joined = " | ".join(meta)
+                lines.append(f"**{joined}**\n")
+
+            url = paper.get("url", "")
+            if url:
+                lines.append(f"链接: {url}\n")
+
+            abstract = paper.get("abstract", "")
+            if abstract:
+                lines.append(f"### 摘要\n{abstract}\n")
+
+        return "\n".join(lines)
+
+    def _build_full_report_markdown(self) -> str:
+        """Build a complete research report combining all sections."""
+        parts = [
+            f"# IdeaSpark 研究报告\n",
+            f"> 生成时间: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n",
+            "---\n",
+            self._build_ideas_markdown(),
+            "\n---\n",
+            self._build_experiment_markdown(),
+            "\n---\n",
+            self._build_references_markdown(),
+        ]
+        return "\n".join(parts)

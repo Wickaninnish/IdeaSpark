@@ -9,8 +9,18 @@ from typing import Iterator, Optional
 @dataclass
 class Message:
     """A message in a conversation."""
-    role: str  # "system", "user", "assistant"
+    role: str  # "system", "user", "assistant", "tool"
     content: str
+    tool_call_id: Optional[str] = None  # For tool result messages
+    tool_calls_raw: Optional[list[dict]] = None  # Raw tool_calls from assistant
+
+
+@dataclass
+class ToolCall:
+    """A tool call requested by the LLM."""
+    id: str
+    name: str
+    arguments: dict
 
 
 @dataclass
@@ -19,6 +29,7 @@ class LLMResponse:
     content: str
     reasoning: Optional[str] = None  # For reasoning models like DeepSeek-R1
     usage: Optional[dict] = None
+    tool_calls: Optional[list[ToolCall]] = None  # Tool calls requested by the model
 
 
 class BaseLLM(ABC):
@@ -30,6 +41,7 @@ class BaseLLM(ABC):
         messages: list[Message],
         temperature: float = 0.7,
         max_tokens: Optional[int] = None,
+        tools: Optional[list[dict]] = None,
     ) -> LLMResponse:
         """
         Send messages to the LLM and get a response.
@@ -38,6 +50,7 @@ class BaseLLM(ABC):
             messages: List of messages in the conversation
             temperature: Sampling temperature (0.0 to 1.0)
             max_tokens: Maximum tokens in response
+            tools: Optional list of tool schemas in OpenAI format
             
         Returns:
             LLMResponse with the generated content
@@ -66,7 +79,19 @@ class BaseLLM(ABC):
     
     def format_messages(self, messages: list[Message]) -> list[dict]:
         """Convert Message objects to API format."""
-        return [{"role": msg.role, "content": msg.content} for msg in messages]
+        formatted = []
+        for msg in messages:
+            entry = {"role": msg.role, "content": msg.content}
+            # Support tool call results
+            if hasattr(msg, "tool_call_id") and msg.tool_call_id:
+                entry["tool_call_id"] = msg.tool_call_id
+            if hasattr(msg, "tool_calls_raw") and msg.tool_calls_raw:
+                entry["tool_calls"] = msg.tool_calls_raw
+                # When role is assistant with tool_calls, content can be None
+                if not msg.content:
+                    entry["content"] = None
+            formatted.append(entry)
+        return formatted
 
 
 class TaskType(str, Enum):

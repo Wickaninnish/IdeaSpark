@@ -70,9 +70,9 @@ class ReviewerAgent(BaseAgent):
             related_work=related_text,
         )
         
-        # Call LLM
+        # Call LLM with tools (can verify novelty by searching)
         logger.info(f"[{self.name}] Reviewing idea: {idea.title}")
-        response = self._call_llm(user_prompt)
+        response = self._call_llm_with_tools(user_prompt)
         
         # Parse response
         review = self._parse_response(response, idea.id)

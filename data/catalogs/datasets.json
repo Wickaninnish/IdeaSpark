@@ -116,6 +116,330 @@
       "resolution": "0.5m",
       "images": 1146,
       "year": 2018
+    },
+    {
+      "name": "BraTS",
+      "domain": "medical_imaging",
+      "type": "brain_tumor_segmentation",
+      "description": "多模态MRI脑肿瘤分割挑战数据集，包含T1/T1ce/T2/FLAIR四模态标注",
+      "modality": "MRI",
+      "images": 2000,
+      "classes": 4,
+      "year": 2021
+    },
+    {
+      "name": "LUNA16",
+      "domain": "medical_imaging",
+      "type": "lung_nodule_detection",
+      "description": "CT肺结节检测挑战数据集，基于LIDC-IDRI筛选的888例CT扫描",
+      "modality": "CT",
+      "images": 888,
+      "year": 2016
+    },
+    {
+      "name": "CheXpert",
+      "domain": "medical_imaging",
+      "type": "chest_xray_classification",
+      "description": "大规模胸片多标签分类数据集，包含224,316张胸部X光片14类病变标注",
+      "modality": "X-ray",
+      "images": 224316,
+      "classes": 14,
+      "year": 2019
+    },
+    {
+      "name": "Camelyon16",
+      "domain": "medical_imaging",
+      "type": "pathology_classification",
+      "description": "乳腺癌淋巴结转移检测数据集，全切片病理图像二分类",
+      "modality": "histopathology",
+      "images": 400,
+      "classes": 2,
+      "year": 2016
+    },
+    {
+      "name": "BTCV",
+      "domain": "medical_imaging",
+      "type": "multi_organ_segmentation",
+      "description": "腹部CT多器官分割数据集，包含13类器官精细标注",
+      "modality": "CT",
+      "images": 50,
+      "classes": 13,
+      "year": 2015
+    },
+    {
+      "name": "ACDC",
+      "domain": "medical_imaging",
+      "type": "cardiac_segmentation",
+      "description": "心脏MRI自动分割数据集，包含左心室/右心室/心肌结构标注",
+      "modality": "MRI",
+      "images": 150,
+      "classes": 3,
+      "year": 2017
+    },
+    {
+      "name": "ISIC",
+      "domain": "medical_imaging",
+      "type": "skin_lesion_classification",
+      "description": "国际皮肤镜图像分析数据集，包含7类皮肤病变分类",
+      "modality": "dermoscopy",
+      "images": 25331,
+      "classes": 7,
+      "year": 2018
+    },
+    {
+      "name": "TotalSegmentator",
+      "domain": "medical_imaging",
+      "type": "whole_body_segmentation",
+      "description": "全身CT分割数据集，包含104类解剖结构精细标注",
+      "modality": "CT",
+      "images": 1204,
+      "classes": 104,
+      "year": 2023
+    },
+    {
+      "name": "MSD",
+      "domain": "medical_imaging",
+      "type": "multi_task_segmentation",
+      "description": "Medical Segmentation Decathlon，涵盖10类器官/病变分割任务的综合基准",
+      "modality": "CT/MRI",
+      "images": 2633,
+      "classes": 10,
+      "year": 2022
+    },
+    {
+      "name": "AMOS",
+      "domain": "medical_imaging",
+      "type": "multi_organ_segmentation",
+      "description": "多模态多器官分割数据集，包含CT和MRI共500例15类器官标注",
+      "modality": "CT/MRI",
+      "images": 500,
+      "classes": 15,
+      "year": 2022
+    },
+    {
+      "name": "AbdomenCT-1K",
+      "domain": "medical_imaging",
+      "type": "abdomen_segmentation",
+      "description": "大规模腹部CT分割数据集，1000+例包含肝/肾/脾/胰腺4类器官标注",
+      "modality": "CT",
+      "images": 1112,
+      "classes": 4,
+      "year": 2021
+    },
+    {
+      "name": "FLARE22",
+      "domain": "medical_imaging",
+      "type": "abdomen_organ_segmentation",
+      "description": "快速低资源腹部器官标注挑战数据集，强调高效标注与分割",
+      "modality": "CT",
+      "images": 2100,
+      "classes": 13,
+      "year": 2022
+    },
+    {
+      "name": "COCO",
+      "domain": "computer_vision",
+      "type": "object_detection",
+      "description": "大规模目标检测与实例分割基准数据集，包含80类330K图像",
+      "images": 330000,
+      "classes": 80,
+      "year": 2014
+    },
+    {
+      "name": "ADE20K",
+      "domain": "computer_vision",
+      "type": "scene_parsing",
+      "description": "大规模场景解析数据集，包含150类语义分割标注",
+      "images": 25210,
+      "classes": 150,
+      "year": 2017
+    },
+    {
+      "name": "Cityscapes",
+      "domain": "computer_vision",
+      "type": "semantic_segmentation",
+      "description": "城市驾驶场景语义分割数据集，精细像素级街景标注",
+      "images": 5000,
+      "classes": 30,
+      "year": 2016
+    },
+    {
+      "name": "ImageNet-1K",
+      "domain": "computer_vision",
+      "type": "image_classification",
+      "description": "大规模视觉识别挑战数据集，包含1000类共1.2M训练图像",
+      "images": 1281167,
+      "classes": 1000,
+      "year": 2012
+    },
+    {
+      "name": "LVIS",
+      "domain": "computer_vision",
+      "type": "long_tail_detection",
+      "description": "大词汇量长尾目标检测与实例分割数据集，包含1203类",
+      "images": 164000,
+      "classes": 1203,
+      "year": 2019
+    },
+    {
+      "name": "Objects365",
+      "domain": "computer_vision",
+      "type": "object_detection",
+      "description": "大规模目标检测数据集，包含365类200万张图像",
+      "images": 2000000,
+      "classes": 365,
+      "year": 2019
+    },
+    {
+      "name": "nuScenes",
+      "domain": "computer_vision",
+      "type": "3d_object_detection",
+      "description": "自动驾驶多传感器3D目标检测数据集，包含LiDAR/相机/雷达多模态",
+      "images": 1400000,
+      "classes": 23,
+      "year": 2020
+    },
+    {
+      "name": "SA-1B",
+      "domain": "computer_vision",
+      "type": "universal_segmentation",
+      "description": "Segment Anything大规模分割数据集，包含11M图像超1B masks",
+      "images": 11000000,
+      "year": 2023
+    },
+    {
+      "name": "Open Images V7",
+      "domain": "computer_vision",
+      "type": "multi_label_detection",
+      "description": "Google大规模多标签图像数据集，包含9M图像600类标注",
+      "images": 9000000,
+      "classes": 600,
+      "year": 2022
+    },
+    {
+      "name": "Pascal VOC",
+      "domain": "computer_vision",
+      "type": "object_detection",
+      "description": "经典目标检测与语义分割基准数据集，包含20类",
+      "images": 11530,
+      "classes": 20,
+      "year": 2012
+    },
+    {
+      "name": "ScanNet",
+      "domain": "computer_vision",
+      "type": "3d_scene_understanding",
+      "description": "大规模3D室内场景理解数据集，RGB-D重建与语义分割",
+      "images": 2500000,
+      "classes": 20,
+      "year": 2017
+    },
+    {
+      "name": "MVTec AD",
+      "domain": "computer_vision",
+      "type": "anomaly_detection",
+      "description": "工业异常检测数据集，包含15类纹理与物体的多种缺陷标注",
+      "images": 5354,
+      "classes": 15,
+      "year": 2019
+    },
+    {
+      "name": "MMLU",
+      "domain": "nlp",
+      "type": "knowledge_evaluation",
+      "description": "大规模多任务语言理解评测，涵盖57个学科的知识问答",
+      "subjects": 57,
+      "samples": 15908,
+      "year": 2021
+    },
+    {
+      "name": "SQuAD 2.0",
+      "domain": "nlp",
+      "type": "reading_comprehension",
+      "description": "阅读理解问答数据集，包含可回答与不可回答问题",
+      "samples": 150000,
+      "year": 2018
+    },
+    {
+      "name": "SuperGLUE",
+      "domain": "nlp",
+      "type": "language_understanding",
+      "description": "自然语言理解综合基准，包含8项NLU任务",
+      "tasks": 8,
+      "year": 2019
+    },
+    {
+      "name": "GSM8K",
+      "domain": "nlp",
+      "type": "math_reasoning",
+      "description": "数学推理评测数据集，包含8.5K道小学数学应用题",
+      "samples": 8500,
+      "year": 2021
+    },
+    {
+      "name": "HumanEval",
+      "domain": "nlp",
+      "type": "code_generation",
+      "description": "代码生成能力评测数据集，包含164道Python编程题",
+      "samples": 164,
+      "year": 2021
+    },
+    {
+      "name": "MT-Bench",
+      "domain": "nlp",
+      "type": "dialogue_evaluation",
+      "description": "多轮对话质量评测基准，涵盖写作/推理/数学等多维度",
+      "samples": 80,
+      "year": 2023
+    },
+    {
+      "name": "C-Eval",
+      "domain": "nlp",
+      "type": "chinese_evaluation",
+      "description": "中文大模型综合能力评测，涵盖52个学科",
+      "subjects": 52,
+      "samples": 13948,
+      "year": 2023
+    },
+    {
+      "name": "TruthfulQA",
+      "domain": "nlp",
+      "type": "factuality_evaluation",
+      "description": "事实性评测数据集，测试模型生成真实信息的能力",
+      "samples": 817,
+      "year": 2022
+    },
+    {
+      "name": "MBPP",
+      "domain": "nlp",
+      "type": "code_generation",
+      "description": "Python入门编程评测数据集，包含974道基础编程题",
+      "samples": 974,
+      "year": 2021
+    },
+    {
+      "name": "WMT",
+      "domain": "nlp",
+      "type": "machine_translation",
+      "description": "机器翻译年度评测基准，涵盖多语种双向翻译任务",
+      "languages": "multi",
+      "year": 2023
+    },
+    {
+      "name": "CNN/DailyMail",
+      "domain": "nlp",
+      "type": "text_summarization",
+      "description": "大规模文本摘要数据集，包含300K+新闻文章及对应摘要",
+      "samples": 312000,
+      "year": 2015
+    },
+    {
+      "name": "Natural Questions",
+      "domain": "nlp",
+      "type": "open_domain_qa",
+      "description": "Google开放域问答数据集，基于真实搜索查询构建",
+      "samples": 307373,
+      "year": 2019
     }
   ]
 }

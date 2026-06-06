@@ -28,6 +28,15 @@ class ResearchOrchestrator:
         self.settings = get_settings()
         self.workflow = ResearchWorkflow()
         self.code_generator = CodeScaffoldGenerator()
+        
+        # Initialize agentic search tools (registers tools in ToolRegistry)
+        if self.settings.agent_search_enabled:
+            try:
+                from ideaspark.tools.search_toolkit import initialize_search_tools
+                initialize_search_tools()
+                logger.info("Agentic search tools initialized")
+            except Exception as e:
+                logger.warning(f"Failed to initialize search tools: {e}")
     
     def initialize_knowledge_base(self, limit: int = 50, discipline_id: Optional[str] = None) -> int:
         """
@@ -305,7 +314,9 @@ class ResearchOrchestrator:
                 result[key] = value.to_dict()
             elif isinstance(value, list):
                 result[key] = [
-                    item.to_dict() if hasattr(item, "to_dict") else str(item)
+                    item.to_dict() if hasattr(item, "to_dict")
+                    else item if isinstance(item, (dict, str, int, float, bool, type(None)))
+                    else str(item)
                     for item in value
                 ]
             elif value is None or isinstance(value, (str, int, float, bool, dict)):

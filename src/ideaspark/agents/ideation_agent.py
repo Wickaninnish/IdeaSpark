@@ -93,9 +93,9 @@ class IdeationAgent(BaseAgent):
             transferable_methods=transfer_text,
         )
         
-        # Call LLM
+        # Call LLM with tools (agentic search)
         logger.info(f"[{self.name}] Generating idea for painpoint: {painpoint_desc[:50]}...")
-        response = self._call_llm(user_prompt)
+        response = self._call_llm_with_tools(user_prompt)
         
         # Parse response
         idea = self._parse_response(
@@ -305,7 +305,7 @@ class IdeationAgent(BaseAgent):
         )
         
         logger.info(f"[{self.name}] Refining idea: {idea.title}")
-        response = self._call_llm(refine_prompt)
+        response = self._call_llm_with_tools(refine_prompt)
         
         # Parse response into refined idea
         refined_idea = self._parse_refine_response(response, idea)

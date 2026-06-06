@@ -23,6 +23,8 @@ class ResearchState(TypedDict, total=False):
     
     # Knowledge retrieval
     retrieved_papers: list[dict]
+    retrieval_action: str                      # CRAG action: "CORRECT" / "INCORRECT" / "AMBIGUOUS" / "SKIPPED"
+    retrieval_scores: list[float]              # Per-paper relevance scores from CRAG evaluator
     
     # Ideation
     idea_proposals: Annotated[list[IdeaProposal], operator.add]  # All generated ideas
@@ -90,6 +92,14 @@ class ResearchState(TypedDict, total=False):
     version_id: str                            # Unique version identifier
     version_history: list[dict]                # Version history
     
+    # === Agentic Search ===
+    search_history: Annotated[list[dict], operator.add]  # [{agent, tool, query, results_count, timestamp}]
+    
+    # === Dynamic Search Scheduling (Layer architecture) ===
+    search_budget: int                             # Remaining search budget (API calls)
+    search_strategy: str                           # Current strategy: "memory_first" | "academic_heavy" | "broad"
+    trend_context: Optional[str]                   # Trend summary from TrendAgent
+    
     # Metadata
     error_message: Optional[str]
     logs: Annotated[list[str], operator.add]
@@ -124,6 +134,8 @@ def create_initial_state(
         painpoint=None,
         painpoints_tried=[],
         retrieved_papers=[],
+        retrieval_action="SKIPPED",
+        retrieval_scores=[],
         idea_proposals=[],
         current_idea=None,
         candidate_ideas=[],
@@ -180,6 +192,10 @@ def create_initial_state(
         # Metadata
         error_message=None,
         logs=[],
+        # Dynamic search scheduling
+        search_budget=20,
+        search_strategy="memory_first",
+        trend_context=None,
     )
 
 

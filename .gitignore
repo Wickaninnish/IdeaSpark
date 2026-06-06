@@ -63,6 +63,10 @@ docs/
 data/disciplines.json
 data/painpoint_dict.json
 
+# 预下载的本地 embedding 模型权重（体积大，不入版本控制）
+# 由 scripts/download_model.py 生成，打包时由 ideaspark.spec 内置进发行包
+models/
+
 # PyInstaller 临时文件（spec 文件保留用于打包）
 build/
 

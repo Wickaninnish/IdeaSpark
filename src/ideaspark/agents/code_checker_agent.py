@@ -68,9 +68,9 @@ class CodeCheckerAgent(BaseAgent):
             source_domain=idea.source_domain,
         )
         
-        # Call LLM
+        # Call LLM with tools (can search GitHub for implementations)
         logger.info(f"[{self.name}] Checking feasibility: {idea.title}")
-        response = self._call_llm(user_prompt)
+        response = self._call_llm_with_tools(user_prompt)
         
         # Parse response
         feasibility = self._parse_response(response, idea.id)

@@ -263,6 +263,160 @@ TRANSFER_PATTERNS = [
         key_insight="深度估计的迁移学习可从有限遥感3D标注中学习；可作为LiDAR缺失时的DSM替代方案",
         target_disciplines=["remote_sensing"],
     ),
+
+    # Federated Learning → Privacy-Sensitive Domains
+    TransferPattern(
+        source_domain="Distributed Systems",
+        method_name="Federated Learning",
+        description="联邦学习通过在本地训练、仅共享模型梯度的方式实现多方数据协作，原始数据不出本地，适用于医疗、金融等隐私敏感场景",
+        applicable_painpoints=["标注稀缺", "隐私保护", "数据孤岛", "多中心数据分布偏移"],
+        example_application="多家医院联合训练病灶检测模型，各院影像数据保留本地，仅上传模型更新梯度，最终聚合得到泛化能力更强的全局模型",
+        key_insight="数据不动模型动，梯度聚合代替数据共享；跨中心的分布差异可通过个性化联邦（如FedProx）进一步缓解",
+        target_disciplines=["remote_sensing", "medical_imaging", "computer_vision", "nlp"],
+    ),
+
+    # Meta-Learning → Few-Shot Adaptation
+    TransferPattern(
+        source_domain="Learning Theory",
+        method_name="Meta-Learning / Few-Shot Learning",
+        description="元学习通过在大量异构任务上训练，使模型学会如何快速学习，从而在新任务上仅需少量样本即可快速适配",
+        applicable_painpoints=["小样本学习", "低资源语言", "罕见疾病样本极端稀缺"],
+        example_application="使用MAML在多种遥感场景分类任务上元训练，当遇到新地物类别时仅需5-10张样本即可完成高精度适配",
+        key_insight="跨任务共享的元知识（初始化参数或优化策略）可显著加快新任务的学习速度，特别适合样本获取代价极高的专业领域",
+        target_disciplines=["remote_sensing", "medical_imaging", "computer_vision", "nlp"],
+    ),
+
+    # Neural Architecture Search → Efficient Design
+    TransferPattern(
+        source_domain="AutoML",
+        method_name="Neural Architecture Search (NAS)",
+        description="自动化搜索最优网络结构，利用进化算法、强化学习或可微分搜索替代人工设计，在精度与效率的帕累托前沿上找到最优架构",
+        applicable_painpoints=["计算效率", "实时性-精度权衡"],
+        example_application="针对遥感目标检测的边缘部署需求，在搜索空间中自动发现满足延迟约束且精度最优的轻量级骨干网络",
+        key_insight="NAS将架构设计转化为优化问题，可在约束条件下系统性探索比人工设计更优的结构，尤其适合资源受限的部署场景",
+        target_disciplines=["remote_sensing", "medical_imaging", "computer_vision"],
+    ),
+
+    # Causal Inference → Generalization
+    TransferPattern(
+        source_domain="Statistics / Causal Reasoning",
+        method_name="Causal Inference",
+        description="因果推断通过区分相关关系与因果关系，发现驱动预测的稳定因果特征，提升模型在分布偏移下的泛化能力和可解释性",
+        applicable_painpoints=["跨域泛化", "可解释性", "域泛化"],
+        example_application="使用因果干预（do-calculus）消除训练数据中背景纹理等虚假相关特征，使分类器在跨地区遥感场景中泛化更稳定",
+        key_insight="因果特征比统计相关特征更稳定，因果模型在域外分布上的泛化更可靠；反事实推断还可以为模型决策提供可解释依据",
+        target_disciplines=["remote_sensing", "medical_imaging", "computer_vision", "nlp"],
+    ),
+
+    # Contrastive Learning → Universal Representation
+    TransferPattern(
+        source_domain="Self-Supervised Learning",
+        method_name="Contrastive Learning",
+        description="对比学习通过构建正负样本对，使模型学习语义相似样本彼此靠近、不相似样本相互远离的特征空间，无需人工标注即可获得通用表征",
+        applicable_painpoints=["开放世界识别", "小样本学习", "自监督学习"],
+        example_application="在海量无标注遥感影像上使用SimCLR预训练视觉编码器，构建通用表征后仅需少量标注即可微调到目标检测或变化检测任务",
+        key_insight="对比学习学到的特征空间中语义相似样本聚集，有利于小样本识别和开放集识别；时间对比是多时相数据的天然正负样本来源",
+        target_disciplines=["remote_sensing", "medical_imaging", "computer_vision", "nlp"],
+    ),
+
+    # Continual Learning → Incremental Update
+    TransferPattern(
+        source_domain="Lifelong Learning",
+        method_name="Continual Learning",
+        description="持续学习通过弹性权重巩固、记忆回放等机制解决灾难性遗忘问题，使模型在不断吸收新知识的同时保留已有能力",
+        applicable_painpoints=["增量学习灾难性遗忘", "知识时效性衰减"],
+        example_application="遥感地物分类模型在接收新地区标注数据时使用EWC约束关键参数更新，在学习新地物类别的同时不遗忘旧类别的识别能力",
+        key_insight="保护旧任务关键参数或回放旧样本可实现增量更新；持续学习尤其适合标注数据随时间流式增长的动态应用场景",
+        target_disciplines=["remote_sensing", "medical_imaging", "computer_vision", "nlp"],
+    ),
+
+    # Mixture of Experts → Scalable Computation
+    TransferPattern(
+        source_domain="Conditional Computation",
+        method_name="Mixture of Experts (MoE)",
+        description="混合专家模型通过稀疏门控机制将输入路由到少数专家子网络，在大幅扩展模型参数容量的同时保持与稠密模型相当的推理计算成本",
+        applicable_painpoints=["推理效率", "计算效率", "上下文窗口限制"],
+        example_application="在大型遥感基础模型中将标准FFN替换为MoE层，使模型容量提升8倍而推理FLOPs仅增加约20%，适合多地物类别联合学习",
+        key_insight="稀疏激活使参数扩展与计算成本解耦；专家分工有助于模型学习不同类型任务的专业特征，提升多任务学习能力",
+        target_disciplines=["remote_sensing", "medical_imaging", "computer_vision", "nlp"],
+    ),
+
+    # RAG → Knowledge-Augmented Generation
+    TransferPattern(
+        source_domain="Information Retrieval",
+        method_name="Retrieval-Augmented Generation (RAG)",
+        description="检索增强生成将向量检索系统与生成模型结合，在推理时动态注入相关外部知识，显著提升事实准确性并缓解模型幻觉",
+        applicable_painpoints=["事实一致性(幻觉)", "大模型幻觉控制", "知识时效性衰减"],
+        example_application="构建领域论文知识库，在生成研究报告时实时检索最相关的参考文献并注入上下文，使生成内容有据可查且紧跟领域最新进展",
+        key_insight="外部检索可动态补充模型参数知识的不足；将知识存储在可更新的检索库中比重新训练模型成本低得多，且知识可随时维护",
+        target_disciplines=["nlp"],
+    ),
+
+    # Multimodal Alignment → Cross-Modal Understanding
+    TransferPattern(
+        source_domain="Representation Learning",
+        method_name="Multimodal Alignment",
+        description="多模态对齐通过对比学习或跨注意力机制将不同模态（图像、文本、点云、高光谱等）的特征映射到统一表征空间，实现跨模态理解与融合",
+        applicable_painpoints=["多源数据融合", "多模态融合", "跨模态理解"],
+        example_application="将光学、SAR、高光谱三种遥感模态对齐到统一特征空间，在任意模态缺失的情况下仍能保持稳定的分类和分割性能",
+        key_insight="统一表征空间使模型能在任意模态组合下保持稳定推理；模态对齐还能利用数据丰富模态弥补稀缺模态的不足",
+        target_disciplines=["remote_sensing", "medical_imaging", "computer_vision"],
+    ),
+
+    # Diffusion Models for Data Augmentation
+    TransferPattern(
+        source_domain="Generative Models",
+        method_name="Diffusion Models for Data Augmentation",
+        description="利用条件扩散模型生成多样且高保真的训练样本，有效扩充稀缺类别数据，缓解类别不平衡和小样本学习问题",
+        applicable_painpoints=["标注成本", "类别不平衡", "小样本学习"],
+        example_application="对医学影像中罕见病灶类别使用条件扩散模型生成与真实分布一致的增强样本，将少数类从数十张扩充到数千张，显著提升召回率",
+        key_insight="扩散模型生成的样本在真实性和多样性上优于传统增强方法；条件控制可精准生成特定类别和属性的样本以补充训练集短板",
+        target_disciplines=["remote_sensing", "medical_imaging", "computer_vision"],
+    ),
+
+    # NeRF → 3D Scene Understanding
+    TransferPattern(
+        source_domain="3D Rendering",
+        method_name="Neural Radiance Fields (NeRF)",
+        description="神经辐射场用隐式神经网络表示3D场景的体密度和辐射场，从稀疏2D视角重建完整3D结构，支持新视角合成和精细几何理解",
+        applicable_painpoints=["3D数据处理", "几何畸变", "3D点云稀疏性"],
+        example_application="利用少量无人机航拍视角重建城市密集建筑群的精细3D模型，用于建筑物高度估计和立面分析，无需昂贵LiDAR设备",
+        key_insight="隐式神经表示对稀疏输入的补全能力优于显式3D重建；NeRF可作为LiDAR点云稀疏区域的几何先验补充",
+        target_disciplines=["remote_sensing", "computer_vision"],
+    ),
+
+    # Test-Time Adaptation → Distribution Shift
+    TransferPattern(
+        source_domain="Domain Adaptation",
+        method_name="Test-Time Adaptation (TTA)",
+        description="测试时自适应在推理阶段利用目标域测试数据的自监督信号（如熵最小化、一致性正则）动态调整模型参数，无需目标域标注即可应对分布偏移",
+        applicable_painpoints=["跨域泛化", "跨设备域漂移", "多中心数据分布偏移"],
+        example_application="遥感分割模型部署到新传感器时，利用目标图像的BatchNorm统计量和熵最小化损失在线更新归一化层参数，快速适应新传感器响应特性",
+        key_insight="无标注的测试时自适应利用目标域自身统计信息缩小分布差距；轻量级参数更新（仅BN/LayerNorm）可在推理延迟可接受范围内完成适配",
+        target_disciplines=["remote_sensing", "medical_imaging", "computer_vision"],
+    ),
+
+    # Parameter-Efficient Fine-Tuning
+    TransferPattern(
+        source_domain="Transfer Learning",
+        method_name="Parameter-Efficient Fine-Tuning (PEFT/LoRA)",
+        description="参数高效微调通过在预训练大模型中插入低秩适配器（LoRA）、前缀向量（Prefix Tuning）等轻量模块，仅训练极少量新增参数即可将大模型精准适配到专业下游任务",
+        applicable_painpoints=["基础模型适应", "计算效率", "专业领域适应"],
+        example_application="在SAM或ViT-Huge等大型视觉基础模型中插入LoRA层，仅用少量遥感标注数据微调0.1%的参数，即可使通用模型在遥感分割任务上达到全量微调的精度",
+        key_insight="大模型已具备丰富的通用视觉知识，低秩适配器只需在该知识上叠加任务偏置；LoRA的低秩假设在实践中对大多数下游任务成立",
+        target_disciplines=["remote_sensing", "medical_imaging", "computer_vision", "nlp"],
+    ),
+
+    # Model Quantization and Distillation → Edge Deployment
+    TransferPattern(
+        source_domain="Model Compression",
+        method_name="Model Quantization and Distillation",
+        description="模型量化将权重和激活值从FP32降至INT8/INT4，知识蒸馏将大型教师模型的软标签知识迁移到轻量学生模型，两者协同实现在严苛资源约束下的高质量模型部署",
+        applicable_painpoints=["计算效率", "实时性-精度权衡", "术中实时推理延迟"],
+        example_application="将高精度医学图像分割模型通过INT8量化+教师-学生蒸馏压缩至可在移动超声设备上实时运行，推理速度提升4倍，精度损失小于1%",
+        key_insight="量化降低内存占用和计算开销，蒸馏通过软标签保留模型精度，两者相辅相成；量化感知训练可进一步弥补量化误差",
+        target_disciplines=["remote_sensing", "medical_imaging", "computer_vision"],
+    ),
 ]
 
 

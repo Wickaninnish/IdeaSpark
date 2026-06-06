@@ -4,6 +4,7 @@
 >
 > 基于迭代式多 Agent 协作，自动生成研究想法、规划实验、生成代码脚手架
 
+[![Version 1.1](https://img.shields.io/badge/version-1.1-brightgreen.svg)](https://github.com/Wickaninnish/IdeaSpark/releases)
 [![Python 3.11+](https://img.shields.io/badge/python-3.11+-blue.svg)](https://www.python.org/downloads/)
 [![LangGraph](https://img.shields.io/badge/workflow-LangGraph-orange.svg)](https://github.com/langchain-ai/langgraph)
 [![DeepSeek](https://img.shields.io/badge/LLM-DeepSeek--R1-green.svg)](https://platform.deepseek.com/)
@@ -26,6 +27,7 @@
 - [配置说明](#配置说明)
 - [内置资源](#内置资源)
 - [注意事项与常见问题](#注意事项与常见问题)
+- [更新日志](#更新日志)
 
 ---
 
@@ -47,13 +49,17 @@ IdeaSpark 是一套**面向遥感建筑物提取领域**的 AI 辅助研究系�
 
 | 特性 | 说明 |
 |------|------|
-| **多 Agent 协作** | 5 个专业 Agent 分工协作：构思 → 新颖性检查 → 学术评审 → 代码可行性 → 实验规划 |
+| **多 Agent 协作** | 6 个专业 Agent 分工协作：构思 → 趋势分析 → 新颖性检查 → 学术评审 → 代码可行性 → 实验规划 |
+| **Agentic Search** | Agent 自主调用 11 种搜索工具，智能选择最优检索策略 |
 | **跨领域技术迁移** | 内置 20+ 种迁移模式，涵盖 NLP、医学影像、GNN、基础模型、SSM 等 |
-| **知识库驱动** | ChromaDB 向量数据库存储论文，语义检索最相关文献 |
+| **多源论文检索** | 支持 Semantic Scholar、OpenAlex、arXiv、Tavily、DuckDuckGo 多源自动降级 |
+| **自增长研究记忆** | 自动积累想法、评审、失败路径等研究记忆，避免重复探索 |
+| **知识库驱动** | ChromaDB 向量数据库 + 混合检索（语义 + 关键词） |
 | **迭代优化** | 想法评分不达标时自动细化迭代，直到质量过关 |
 | **断点续传** | 工作流任意节点都可保存状态，随时恢复 |
 | **图形界面** | 内置 NiceGUI 网页 GUI，操作更直观 |
 | **动态知识更新** | 支持从最新综述论文自动提取并更新知识库 |
+| **零配置可用** | 仅需 DeepSeek API Key 即可运行，其余工具均有免费降级方案 |
 
 ### 解决的问题
 
@@ -363,10 +369,11 @@ IdeaSpark 采用 **LangGraph 状态机工作流** + **多 Agent 分工** 的架�
 | Agent | 文件 | 职责 |
 |-------|------|------|
 | **IdeationAgent** | `agents/ideation_agent.py` | 结合领域痛点、相关论文、跨领域迁移模式，用 DeepSeek 生成创新研究想法 |
+| **TrendAgent** | `agents/trend_agent.py` | 监控 arXiv 前沿趋势，发现新兴研究方向，为构思提供趋势上下文 |
 | **ReviewerAgent** | `agents/reviewer_agent.py` | 从新颖性、可行性、影响力、技术深度 4 个维度对想法打分（1-5分） |
 | **CodeCheckerAgent** | `agents/code_checker_agent.py` | 评估想法在代码层面的可实现性，给出技术风险评估 |
 | **PlanningAgent** | `agents/planning_agent.py` | 根据确认的想法，生成完整的实验方案、基线对比方案、评估指标 |
-| **BaseAgent** | `agents/base_agent.py` | 所有 Agent 的基类，封装 LLM 调用、重试逻辑、响应解析 |
+| **BaseAgent** | `agents/base_agent.py` | 所有 Agent 的基类，封装 LLM 调用、Agentic Tool Use、重试逻辑 |
 
 ### LangGraph 工作流设计
 
@@ -394,8 +401,13 @@ ChromaDB 向量数据库
 ```
 
 论文来源：
-- **Semantic Scholar API**：学术论文检索，支持年份过滤、引用量排序
+- **Semantic Scholar API**：学术论文检索，支持年份过滤、引用量排序（需 API Key）
+- **OpenAlex API**：免费开放学术目录（2.5 亿+论文），无需 API Key，作为默认后端
+- **arXiv API**：最新预印本搜索，发现前沿研究，始终免费可用
 - **Tavily Search**：网页搜索，能找到最新预印本和技术博客
+- **DuckDuckGo**：免费网页搜索降级方案，无需任何配置
+- **Papers With Code**：SOTA 排行榜和方法库查询
+- **GitHub Search**：开源代码实现搜索
 - **综述论文提取**：系统会识别高引用综述论文，用 LLM 提取结构化领域知识
 
 ### 技术迁移库
@@ -428,8 +440,9 @@ IdeationAgent 在生成想法时，会智能匹配当前痛点对应的迁移模
 IdeaSpark/
 ├── src/ideaspark/              # 核心源码
 │   ├── agents/                 # AI Agent 定义
-│   │   ├── base_agent.py       # Agent 基类（LLM 调用封装、重试机制）
+│   │   ├── base_agent.py       # Agent 基类（LLM 调用封装、Agentic Tool Use）
 │   │   ├── ideation_agent.py   # 研究想法生成 Agent
+│   │   ├── trend_agent.py      # 前沿趋势分析 Agent（v1.1 新增）
 │   │   ├── reviewer_agent.py   # 学术评审 Agent
 │   │   ├── code_checker_agent.py # 代码可行性检查 Agent
 │   │   └── planning_agent.py   # 实验规划 Agent
@@ -445,8 +458,16 @@ IdeaSpark/
 │   │   ├── knowledge_updater.py # 知识库增量更新
 │   │   └── painpoint_dict.py   # 遥感痛点字典
 │   ├── tools/                  # 外部工具集成
+│   │   ├── tool_registry.py    # 工具注册中心（Agentic Search 核心）
+│   │   ├── search_toolkit.py   # 统一搜索门面（11 种工具注册）
 │   │   ├── semantic_scholar.py # Semantic Scholar API 客户端
+│   │   ├── openalex.py         # OpenAlex API 客户端（免费降级）
+│   │   ├── arxiv_search.py     # arXiv 预印本搜索
 │   │   ├── tavily_search.py    # Tavily 搜索客户端
+│   │   ├── duckduckgo_search.py # DuckDuckGo 免费搜索
+│   │   ├── github_search.py    # GitHub 代码仓库搜索
+│   │   ├── paperswithcode.py   # Papers With Code SOTA 查询
+│   │   ├── content_extractor.py # 网页正文提取（trafilatura）
 │   │   ├── novelty_checker.py  # 新颖性检查（向量相似度）
 │   │   ├── tech_transfer.py    # 技术迁移模式库（20+ 种）
 │   │   └── result_parser.py    # 实验结果解析
@@ -466,6 +487,11 @@ IdeaSpark/
 │   ├── pipeline/               # 流水线编排
 │   │   ├── orchestrator.py     # 主编排器（启动/恢复工作流）
 │   │   └── checkpoint_manager.py # 断点状态保存与恢复
+│   ├── retrieval/              # 结构化检索模块（v1.1 新增）
+│   │   ├── academic.py         # 学术论文检索器
+│   │   ├── web.py              # 网页内容检索器
+│   │   ├── code.py             # 代码仓库检索器
+│   │   └── memory.py           # 研究记忆检索器
 │   ├── config/                 # 配置管理
 │   │   ├── settings.py         # 环境变量加载与默认值
 │   │   └── disciplines.py      # 学科领域配置
@@ -664,9 +690,73 @@ ideaspark resume data/checkpoints/wait_<timestamp>.json
 | 代码脚手架生成 | ✅ 已完成 | |
 | NiceGUI 图形界面 | ✅ 已完成 | |
 | 综述论文知识提取 | ✅ 已完成 | |
+| Agentic Search（多源智能检索） | ✅ v1.1 完成 | 11 种工具，自动降级 |
+| 前沿趋势分析 Agent | ✅ v1.1 完成 | arXiv 趋势监控 |
+| 自增长研究记忆 | ✅ v1.1 完成 | 避免重复探索 |
+| 混合检索（语义 + 关键词） | ✅ v1.1 完成 | 提升召回率 |
 | 自动论文写作 | 🚧 规划中 | IEEE TGRS 格式 LaTeX 生成 |
 | 双语论文输出 | 🚧 规划中 | 英文 + 中文版本 |
 | 智能图表生成 | 🚧 规划中 | 自动生成论文图表 |
+
+---
+
+## 更新日志
+
+### v1.1（2025-06）
+
+**重大升级：Agentic Search + 多源检索 + 研究记忆**
+
+#### 新增功能
+
+- **Agentic Search 架构**
+  - 全新 `ToolRegistry` + `SearchToolkit` 系统，Agent 可自主决策调用哪些搜索工具
+  - 11 种搜索工具统一注册：`search_papers`、`search_web`、`search_code`、`search_sota`、`search_local_kb`、`find_similar_papers`、`search_methods`、`search_arxiv`、`search_web_free`、`extract_content`、`search_memory`
+  - 智能降级策略：每种搜索都有免费 fallback，零配置即可运行
+
+- **多源论文检索**
+  - 新增 **OpenAlex** 客户端（2.5 亿+论文，免费无需 Key，作为 Semantic Scholar 默认降级）
+  - 新增 **arXiv** 搜索（最新预印本，支持类别过滤）
+  - 新增 **DuckDuckGo** 搜索（Tavily 的免费降级方案）
+  - 新增 **GitHub** 代码仓库搜索（评估开源实现）
+  - 新增 **Papers With Code** 集成（SOTA 排行榜 + 方法库查询）
+  - 新增 **trafilatura** 网页正文提取（从 URL 提取干净文本）
+
+- **TrendAgent（前沿趋势分析 Agent）**
+  - 自动监控 arXiv 最新预印本，识别新兴研究方向
+  - 为 IdeationAgent 提供趋势上下文，生成更前沿的研究想法
+
+- **自增长研究记忆**
+  - 新增 `MemoryType` 模型：paper / idea / review / experiment_plan / failure_case / code_insight
+  - VectorStore 支持研究记忆的存储和语义检索
+  - Agent 自动积累历史研究经验，避免重复探索失败方向
+
+- **结构化检索模块（`retrieval/`）**
+  - 拆分为 academic、web、code、memory 四大检索器
+  - 统一接口，方便扩展新的检索后端
+
+#### 改进优化
+
+- **混合检索**：VectorStore 新增 `hybrid_search()` 方法，结合语义相似度和关键词匹配，提升召回率
+- **GUI 大幅改进**：进度页实时展示、结果页文件浏览和下载、设置页更友好的 API Key 配置
+- **更丰富的内置目录**：baselines.json 扩展至 40+ 基线方法，datasets.json 扩展至 30+ 数据集
+- **LLM 客户端增强**：DeepSeek 客户端改进重试机制、流式输出、错误处理
+- **BaseAgent 升级**：支持 Agentic Tool Use，Agent 可在推理过程中自主调用工具
+- **打包优化**：PyInstaller 打包脚本全面改进，支持内置离线 embedding 模型
+- **技术迁移库扩展**：tech_transfer.py 新增更多迁移模式
+
+#### 配置变更
+
+- `.env.example` 新增配置项：
+  - `OPENALEX_EMAIL`：配置后启用 OpenAlex polite pool（10 req/s）
+  - `DUCKDUCKGO_ENABLED`：是否启用 DuckDuckGo 降级（默认 true）
+  - `GITHUB_TOKEN`：GitHub 搜索 token（可选，不配置有速率限制）
+  - `ARXIV_CATEGORIES`：arXiv 搜索类别过滤
+
+#### 依赖新增
+
+- `arxiv>=2.1`
+- `duckduckgo-search>=7.0`
+- `trafilatura>=1.8`
 
 ---
 

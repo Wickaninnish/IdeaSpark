@@ -5,8 +5,57 @@ import asyncio
 from nicegui import app, ui
 
 
+def _check_api_key_configured() -> bool:
+    """Check if DeepSeek API key is configured."""
+    try:
+        from ideaspark.config.settings import get_settings
+        settings = get_settings()
+        return bool(settings.deepseek_api_key and settings.deepseek_api_key.strip())
+    except Exception:
+        return False
+
+
+def _build_api_key_warning():
+    """Build a warning banner when DeepSeek API key is not configured."""
+    with ui.card().classes(
+        "w-full mb-6 shadow-md border-2 border-amber-400 bg-amber-50"
+    ):
+        with ui.card_section().classes("w-full p-4"):
+            with ui.row().classes("items-center gap-3 w-full"):
+                ui.icon("warning", size="sm").classes("text-amber-600")
+                with ui.column().classes("flex-1 gap-1"):
+                    ui.label("未检测到 DeepSeek API Key").classes(
+                        "text-lg font-bold text-amber-800"
+                    )
+                    ui.label(
+                        "IdeaSpark 需要 DeepSeek API 才能正常工作。"
+                        "请先获取 API Key 并在设置中配置。"
+                    ).classes("text-sm text-amber-700")
+            with ui.row().classes("gap-3 mt-3 flex-wrap"):
+                ui.button(
+                    "获取 API Key",
+                    icon="open_in_new",
+                    on_click=lambda: ui.run_javascript(
+                        'window.open("https://platform.deepseek.com/api_keys", "_blank")'
+                    ),
+                ).props("unelevated color=amber-8").classes(
+                    "text-white"
+                ).tooltip("前往 DeepSeek 开放平台申请 API Key")
+                ui.button(
+                    "前往设置",
+                    icon="settings",
+                    on_click=lambda: ui.navigate.to("/settings"),
+                ).props("outline color=amber-8").tooltip(
+                    "在设置页面配置 API Key"
+                )
+
+
 def create_home_content():
     """Create the home page content."""
+    # API Key check warning
+    if not _check_api_key_configured():
+        _build_api_key_warning()
+
     # Welcome section
     with ui.card().classes("w-full mb-6 shadow-md border border-gray-200"):
         with ui.card_section().classes("w-full"):
@@ -63,9 +112,21 @@ def create_home_content():
             # Action buttons
             with ui.row().classes("gap-4 mt-4 justify-end flex-wrap"):
                 async def start_research():
+                    if not _check_api_key_configured():
+                        ui.notify(
+                            "请先配置 DeepSeek API Key，前往 设置 页面配置",
+                            type="warning",
+                            position="top",
+                            timeout=5000,
+                        )
+                        return
                     if not research_domain.value:
                         ui.notify("请输入研究方向", type="warning")
                         return
+                    
+                    # Disable button to prevent duplicate clicks
+                    start_btn.disable()
+                    start_btn.props("loading")
                     
                     # Store parameters and navigate
                     app.storage.user["research_config"] = {
@@ -80,7 +141,7 @@ def create_home_content():
                     ui.notify(f"开始研究: {research_domain.value}", type="positive")
                     ui.navigate.to("/progress")
                 
-                ui.button(
+                start_btn = ui.button(
                     "开始研究", 
                     icon="rocket_launch", 
                     on_click=start_research

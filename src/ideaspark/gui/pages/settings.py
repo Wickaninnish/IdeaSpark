@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from nicegui import app, ui
+from nicegui import app, run, ui
 
 from ideaspark.gui.design_system import DesignSystem
 
@@ -137,6 +137,36 @@ class SettingsPage:
                         icon="save", 
                         on_click=save_api_settings
                     ).props("color=primary unelevated").classes("mt-2")
+                    
+                    # 测试连接按钮
+                    async def test_api_connection():
+                        """测试 DeepSeek API Key 是否有效"""
+                        key = deepseek_key.value
+                        url = deepseek_url.value
+                        if not key:
+                            ui.notify("请先输入 API Key", type="warning")
+                            return
+                        try:
+                            from ideaspark.llm.deepseek import DeepSeekClient
+                            from ideaspark.llm.base import Message
+                            client = DeepSeekClient(
+                                api_key=key,
+                                base_url=url or None,
+                            )
+                            await run.io_bound(
+                                client.chat,
+                                [Message(role="user", content="Hi")],
+                                max_tokens=5,
+                            )
+                            ui.notify("API 连接成功！", type="positive")
+                        except Exception as e:
+                            ui.notify(f"连接失败: {e}", type="negative")
+                    
+                    ui.button(
+                        "测试连接",
+                        icon="wifi_tethering",
+                        on_click=test_api_connection
+                    ).props("outline dense").classes("ml-2 mt-1")
     
     def _build_path_settings(self):
         """Build the path settings section."""
@@ -205,8 +235,8 @@ class SettingsPage:
                     # LLM model selection
                     llm_model = ui.select(
                         label="LLM模型",
-                        options=["deepseek-reasoner", "deepseek-chat"],
-                        value="deepseek-reasoner"
+                        options=["deepseek-v4-pro", "deepseek-chat"],
+                        value="deepseek-v4-pro"
                     ).classes("w-full").props("outlined")
 
                     # Multi-LLM Configuration Section
@@ -253,7 +283,7 @@ class SettingsPage:
                     
                     # Load current values if available
                     if self.settings:
-                        llm_model.value = self.settings.deepseek_model or "deepseek-reasoner"
+                        llm_model.value = self.settings.deepseek_model or "deepseek-v4-pro"
                         reasoning_model.value = self.settings.reasoning_model or ""
                         creative_model.value = self.settings.creative_model or ""
                         coding_model.value = self.settings.coding_model or ""
@@ -265,7 +295,7 @@ class SettingsPage:
                         try:
                             from ideaspark.config.settings import Settings
                             Settings.save_to_env({
-                                "DEEPSEEK_MODEL": llm_model.value or "deepseek-reasoner",
+                                "DEEPSEEK_MODEL": llm_model.value or "deepseek-v4-pro",
                                 "REASONING_MODEL": reasoning_model.value or "",
                                 "CREATIVE_MODEL": creative_model.value or "",
                                 "CODING_MODEL": coding_model.value or "",
@@ -320,9 +350,11 @@ class SettingsPage:
                     with ui.row().classes("gap-4 mt-4"):
                         ui.button(
                             "查看文档",
-                            icon="description"
+                            icon="description",
+                            on_click=lambda: ui.notify("文档功能开发中，请参阅项目 README.md", type="info")
                         ).props("outline").tooltip("查看系统文档")
                         ui.button(
                             "报告问题",
-                            icon="bug_report"
+                            icon="bug_report",
+                            on_click=lambda: ui.notify("问题反馈功能开发中", type="info")
                         ).props("outline").tooltip("报告系统问题")

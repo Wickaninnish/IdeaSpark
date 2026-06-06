@@ -2,6 +2,7 @@
 
 import json
 import logging
+import uuid as _uuid
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import Enum
@@ -9,6 +10,51 @@ from pathlib import Path
 from typing import Optional
 
 logger = logging.getLogger(__name__)
+
+
+class MemoryType(str, Enum):
+    """Type of research memory entry."""
+    PAPER = "paper"
+    IDEA = "idea"
+    REVIEW = "review"
+    EXPERIMENT_PLAN = "experiment_plan"
+    FAILURE_CASE = "failure_case"
+    CODE_INSIGHT = "code_insight"
+
+
+@dataclass
+class ResearchMemoryEntry:
+    """A single entry in the self-growing research memory."""
+    entry_id: str
+    memory_type: MemoryType
+    content: str              # Text used for embedding
+    metadata: dict = field(default_factory=dict)  # Structured metadata
+    timestamp: datetime = field(default_factory=datetime.now)
+    source: str = ""          # Source identifier
+    confidence: float = 1.0   # Confidence score
+
+    @staticmethod
+    def generate_id(prefix: str = "mem") -> str:
+        """Generate a unique entry ID."""
+        return f"{prefix}_{datetime.now().strftime('%Y%m%d%H%M%S')}_{str(_uuid.uuid4())[:8]}"
+
+    def to_document_text(self) -> str:
+        """Convert to text for embedding."""
+        return self.content
+
+    def to_metadata_dict(self) -> dict:
+        """Convert metadata for ChromaDB storage."""
+        meta = {
+            "memory_type": self.memory_type.value,
+            "source": self.source,
+            "confidence": self.confidence,
+            "timestamp": self.timestamp.isoformat(),
+        }
+        # Flatten top-level string/int/float metadata fields
+        for k, v in self.metadata.items():
+            if isinstance(v, (str, int, float, bool)):
+                meta[k] = v
+        return meta
 
 
 class PainPointCategory(str, Enum):

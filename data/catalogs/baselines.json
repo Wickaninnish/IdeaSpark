@@ -4,6 +4,7 @@
       "name": "SegFormer",
       "venue": "NeurIPS 2021",
       "type": "semantic_segmentation",
+      "discipline": "remote_sensing",
       "description": "基于Transformer的高效语义分割模型，层级设计适合多尺度特征",
       "code": "https://github.com/NVlabs/SegFormer",
       "framework": "MMSegmentation",
@@ -13,6 +14,7 @@
       "name": "InternImage",
       "venue": "CVPR 2023",
       "type": "semantic_segmentation",
+      "discipline": "remote_sensing",
       "description": "大规模视觉基础模型，引入可形变卷积进行多尺度特征提取",
       "code": "https://github.com/OpenGVLab/InternImage",
       "applicable_tasks": ["semantic_segmentation", "boundary_refinement"]
@@ -21,6 +23,7 @@
       "name": "RSPrompter",
       "venue": "ICCV 2023",
       "type": "instance_segmentation",
+      "discipline": "remote_sensing",
       "description": "首个将SAM适配到遥感实例分割的方法，支持零样本能力",
       "code": "https://github.com/KyanChen/RSPrompter",
       "applicable_tasks": ["instance_segmentation", "building_detection", "object_detection"]
@@ -29,6 +32,7 @@
       "name": "Swin Transformer",
       "venue": "ICCV 2021",
       "type": "backbone",
+      "discipline": "remote_sensing",
       "description": "层级视觉Transformer，窗口注意力机制适合遥感多尺度特征提取",
       "code": "https://github.com/microsoft/Swin-Transformer",
       "framework": "timm",
@@ -38,6 +42,7 @@
       "name": "UNet++",
       "venue": "IEEE TMI 2018",
       "type": "semantic_segmentation",
+      "discipline": "remote_sensing",
       "description": "嵌套U-Net架构，通过密集跳跃连接改进边界精度",
       "applicable_tasks": ["semantic_segmentation", "boundary_refinement", "medical_to_rs_transfer"]
     },
@@ -45,6 +50,7 @@
       "name": "GeoChat",
       "venue": "CVPR 2024",
       "type": "vision_language_model",
+      "discipline": "remote_sensing",
       "description": "首个遥感专用多模态大模型，支持视觉问答和场景理解",
       "applicable_tasks": ["scene_understanding", "zero_shot_classification", "visual_question_answering"]
     },
@@ -52,6 +58,7 @@
       "name": "MAE (Masked Autoencoders)",
       "venue": "CVPR 2022",
       "type": "self_supervised_learning",
+      "discipline": "remote_sensing",
       "description": "自监督预训练方法，通过遮蔽图像重建学习强表征",
       "code": "https://github.com/facebookresearch/mae",
       "applicable_tasks": ["pretraining", "transfer_learning", "few_shot"]
@@ -60,6 +67,7 @@
       "name": "Mamba / VMamba",
       "venue": "NeurIPS 2023 / arXiv 2024",
       "type": "efficient_backbone",
+      "discipline": "remote_sensing",
       "description": "状态空间模型，线性复杂度适合超高分辨率遥感影像处理",
       "code": "https://github.com/MzeroMiko/VMamba",
       "applicable_tasks": ["efficient_segmentation", "high_resolution_processing"]
@@ -68,6 +76,7 @@
       "name": "Depth Anything",
       "venue": "CVPR 2024",
       "type": "depth_estimation",
+      "discipline": "remote_sensing",
       "description": "零样本深度估计基础模型，可用于遥感高度图生成",
       "code": "https://github.com/LiheYoung/Depth-Anything",
       "applicable_tasks": ["height_estimation", "3d_reconstruction", "dsm_generation"]
@@ -76,6 +85,7 @@
       "name": "SAM (Segment Anything)",
       "venue": "ICCV 2023",
       "type": "foundation_model",
+      "discipline": "remote_sensing",
       "description": "通用分割基础模型，支持点/框提示，在遥感中需要域适配",
       "code": "https://github.com/facebookresearch/segment-anything",
       "applicable_tasks": ["interactive_segmentation", "zero_shot", "foundation_model_adaptation"]
@@ -84,6 +94,7 @@
       "name": "CLIP",
       "venue": "ICML 2021",
       "type": "vision_language_model",
+      "discipline": "remote_sensing",
       "description": "视觉-语言对齐基础模型，在遥感零样本分类和场景理解中广泛使用",
       "code": "https://github.com/openai/CLIP",
       "applicable_tasks": ["zero_shot_classification", "scene_understanding", "text_guided_segmentation"]
@@ -92,10 +103,340 @@
       "name": "DeepLabV3+",
       "venue": "ECCV 2018",
       "type": "semantic_segmentation",
+      "discipline": "remote_sensing",
       "description": "经典语义分割方法，空洞卷积+编解码结构，遥感领域广泛使用的baseline",
       "code": "https://github.com/jfzhang95/pytorch-deeplab-xception",
       "framework": "segmentation_models_pytorch",
       "applicable_tasks": ["semantic_segmentation", "building_extraction"]
+    },
+
+    {
+      "name": "nnU-Net",
+      "venue": "Nature Methods 2021",
+      "type": "adaptive_segmentation",
+      "discipline": "medical_imaging",
+      "description": "自适应医学分割框架，自动配置预处理、网络结构和后处理流程",
+      "code": "https://github.com/MIC-DKFZ/nnUNet",
+      "applicable_tasks": ["organ_segmentation", "tumor_segmentation", "medical_segmentation"]
+    },
+    {
+      "name": "TransUNet",
+      "venue": "arXiv 2021",
+      "type": "hybrid_segmentation",
+      "discipline": "medical_imaging",
+      "description": "Transformer与U-Net混合架构，结合全局上下文与精细局部特征进行医学分割",
+      "code": "https://github.com/Beckschen/TransUNet",
+      "applicable_tasks": ["organ_segmentation", "medical_segmentation", "2d_segmentation"]
+    },
+    {
+      "name": "Swin-UNETR",
+      "venue": "CVPR 2022",
+      "type": "3d_segmentation",
+      "discipline": "medical_imaging",
+      "description": "基于Swin Transformer的3D医学分割网络，适合CT/MRI体积数据",
+      "code": "https://github.com/Project-MONAI/research-contributions",
+      "framework": "MONAI",
+      "applicable_tasks": ["3d_segmentation", "organ_segmentation", "tumor_segmentation"]
+    },
+    {
+      "name": "MedSAM",
+      "venue": "Nature Communications 2024",
+      "type": "foundation_model",
+      "discipline": "medical_imaging",
+      "description": "医学通用分割模型，基于SAM在大规模医学数据上微调",
+      "code": "https://github.com/bowang-lab/MedSAM",
+      "applicable_tasks": ["universal_segmentation", "interactive_segmentation", "medical_segmentation"]
+    },
+    {
+      "name": "MONAI",
+      "venue": "MICCAI 2022",
+      "type": "framework",
+      "discipline": "medical_imaging",
+      "description": "医学影像AI开发框架，提供标准化训练流程和预训练模型",
+      "code": "https://github.com/Project-MONAI/MONAI",
+      "applicable_tasks": ["medical_segmentation", "classification", "detection", "registration"]
+    },
+    {
+      "name": "U-Net",
+      "venue": "MICCAI 2015",
+      "type": "semantic_segmentation",
+      "discipline": "medical_imaging",
+      "description": "经典编码器-解码器分割架构，跳跃连接设计成为医学分割基石",
+      "code": "https://github.com/milesial/Pytorch-UNet",
+      "applicable_tasks": ["medical_segmentation", "cell_segmentation", "organ_segmentation"]
+    },
+    {
+      "name": "V-Net",
+      "venue": "3DV 2016",
+      "type": "3d_segmentation",
+      "discipline": "medical_imaging",
+      "description": "3D体积分割网络，引入残差连接和Dice损失处理体积数据",
+      "applicable_tasks": ["3d_segmentation", "volumetric_segmentation", "organ_segmentation"]
+    },
+    {
+      "name": "nnFormer",
+      "venue": "MICCAI 2022",
+      "type": "3d_segmentation",
+      "discipline": "medical_imaging",
+      "description": "交错卷积与Transformer的3D医学分割网络，兼顾局部与全局特征",
+      "code": "https://github.com/282857341/nnFormer",
+      "applicable_tasks": ["3d_segmentation", "organ_segmentation", "medical_segmentation"]
+    },
+    {
+      "name": "MedCLIP",
+      "venue": "EMNLP 2022",
+      "type": "vision_language_model",
+      "discipline": "medical_imaging",
+      "description": "医学领域视觉-语言对齐模型，支持零样本医学图像分类",
+      "code": "https://github.com/RyanWangZf/MedCLIP",
+      "applicable_tasks": ["zero_shot_classification", "medical_retrieval", "report_generation"]
+    },
+    {
+      "name": "UniverSeg",
+      "venue": "ICCV 2023",
+      "type": "few_shot_segmentation",
+      "discipline": "medical_imaging",
+      "description": "通用少样本医学分割模型，无需微调即可适配新分割任务",
+      "code": "https://github.com/JJGO/UniverSeg",
+      "applicable_tasks": ["few_shot_segmentation", "universal_segmentation", "medical_segmentation"]
+    },
+    {
+      "name": "STU-Net",
+      "venue": "arXiv 2023",
+      "type": "scalable_segmentation",
+      "discipline": "medical_imaging",
+      "description": "可扩展Transformer U-Net，支持从小模型到超大模型的灵活缩放",
+      "code": "https://github.com/Ziyan-Huang/STU-Net",
+      "applicable_tasks": ["3d_segmentation", "organ_segmentation", "scalable_medical_segmentation"]
+    },
+    {
+      "name": "BiomedCLIP",
+      "venue": "NeurIPS 2023",
+      "type": "vision_language_model",
+      "discipline": "medical_imaging",
+      "description": "生物医学领域预训练视觉语言模型，在PubMed大规模数据上训练",
+      "code": "https://huggingface.co/microsoft/BiomedCLIP-PubMedBERT_256-vit_base_patch16_224",
+      "applicable_tasks": ["zero_shot_classification", "medical_retrieval", "biomedical_understanding"]
+    },
+
+    {
+      "name": "YOLOv8",
+      "venue": "Ultralytics 2023",
+      "type": "object_detection",
+      "discipline": "computer_vision",
+      "description": "实时目标检测框架，支持检测、分割、姿态估计等多任务",
+      "code": "https://github.com/ultralytics/ultralytics",
+      "applicable_tasks": ["object_detection", "instance_segmentation", "pose_estimation"]
+    },
+    {
+      "name": "Mask R-CNN",
+      "venue": "ICCV 2017",
+      "type": "instance_segmentation",
+      "discipline": "computer_vision",
+      "description": "经典实例分割方法，在Faster R-CNN基础上添加掩码分支",
+      "code": "https://github.com/facebookresearch/detectron2",
+      "framework": "Detectron2",
+      "applicable_tasks": ["instance_segmentation", "object_detection", "panoptic_segmentation"]
+    },
+    {
+      "name": "DINOv2",
+      "venue": "TMLR 2024",
+      "type": "self_supervised_learning",
+      "discipline": "computer_vision",
+      "description": "自监督视觉基础模型，无需标签学习通用视觉特征表征",
+      "code": "https://github.com/facebookresearch/dinov2",
+      "applicable_tasks": ["feature_extraction", "transfer_learning", "dense_prediction"]
+    },
+    {
+      "name": "RT-DETR",
+      "venue": "CVPR 2024",
+      "type": "object_detection",
+      "discipline": "computer_vision",
+      "description": "实时DETR检测器，首次实现端到端Transformer检测的实时推理",
+      "code": "https://github.com/lyuwenyu/RT-DETR",
+      "applicable_tasks": ["object_detection", "real_time_detection"]
+    },
+    {
+      "name": "InternVL",
+      "venue": "CVPR 2024",
+      "type": "vision_language_model",
+      "discipline": "computer_vision",
+      "description": "视觉语言大模型，支持图像理解、视觉问答和多模态推理",
+      "code": "https://github.com/OpenGVLab/InternVL",
+      "applicable_tasks": ["visual_question_answering", "image_captioning", "multimodal_reasoning"]
+    },
+    {
+      "name": "ConvNeXt V2",
+      "venue": "CVPR 2023",
+      "type": "backbone",
+      "discipline": "computer_vision",
+      "description": "现代卷积骨干网络，结合自监督预训练实现与Transformer可比的性能",
+      "code": "https://github.com/facebookresearch/ConvNeXt-V2",
+      "framework": "timm",
+      "applicable_tasks": ["image_classification", "object_detection", "semantic_segmentation"]
+    },
+    {
+      "name": "EVA-02",
+      "venue": "CVPR 2023",
+      "type": "foundation_model",
+      "discipline": "computer_vision",
+      "description": "大规模视觉表征模型，通过蒸馏CLIP特征实现强视觉理解",
+      "code": "https://github.com/baaivision/EVA",
+      "applicable_tasks": ["image_classification", "object_detection", "transfer_learning"]
+    },
+    {
+      "name": "Co-DETR",
+      "venue": "ICCV 2023",
+      "type": "object_detection",
+      "discipline": "computer_vision",
+      "description": "协作式DETR，通过多个辅助头提升Transformer检测性能",
+      "code": "https://github.com/Sense-X/Co-DETR",
+      "applicable_tasks": ["object_detection", "instance_segmentation"]
+    },
+    {
+      "name": "ViTDet",
+      "venue": "ECCV 2022",
+      "type": "object_detection",
+      "discipline": "computer_vision",
+      "description": "纯ViT目标检测器，证明普通Vision Transformer可直接用于检测",
+      "code": "https://github.com/facebookresearch/detectron2",
+      "framework": "Detectron2",
+      "applicable_tasks": ["object_detection", "instance_segmentation"]
+    },
+    {
+      "name": "BEiT-3",
+      "venue": "CVPR 2023",
+      "type": "multimodal_pretrain",
+      "discipline": "computer_vision",
+      "description": "多模态预训练模型，统一视觉、语言和视觉-语言任务的骨干网络",
+      "code": "https://github.com/microsoft/unilm/tree/master/beit3",
+      "applicable_tasks": ["image_classification", "visual_question_answering", "image_text_retrieval"]
+    },
+    {
+      "name": "Grounding DINO",
+      "venue": "ECCV 2024",
+      "type": "open_set_detection",
+      "discipline": "computer_vision",
+      "description": "开放集目标检测，融合语言与视觉实现文本引导的任意类别检测",
+      "code": "https://github.com/IDEA-Research/GroundingDINO",
+      "applicable_tasks": ["open_set_detection", "phrase_grounding", "referring_expression"]
+    },
+    {
+      "name": "OpenSeeD",
+      "venue": "ICCV 2023",
+      "type": "unified_segmentation",
+      "discipline": "computer_vision",
+      "description": "统一分割与检测框架，单一模型支持语义/实例/全景分割",
+      "code": "https://github.com/IDEA-Research/OpenSeeD",
+      "applicable_tasks": ["panoptic_segmentation", "instance_segmentation", "semantic_segmentation"]
+    },
+
+    {
+      "name": "LLaMA 3",
+      "venue": "Meta 2024",
+      "type": "large_language_model",
+      "discipline": "nlp",
+      "description": "开源大语言模型，支持多语言和长上下文，性能接近闭源模型",
+      "code": "https://github.com/meta-llama/llama3",
+      "applicable_tasks": ["text_generation", "instruction_following", "reasoning"]
+    },
+    {
+      "name": "Mistral",
+      "venue": "arXiv 2023",
+      "type": "large_language_model",
+      "discipline": "nlp",
+      "description": "高效大语言模型，滑动窗口注意力实现长上下文低成本推理",
+      "code": "https://github.com/mistralai/mistral-src",
+      "applicable_tasks": ["text_generation", "instruction_following", "code_generation"]
+    },
+    {
+      "name": "Qwen2",
+      "venue": "arXiv 2024",
+      "type": "large_language_model",
+      "discipline": "nlp",
+      "description": "通义千问多语言大模型，中英文性能突出，支持多种模态扩展",
+      "code": "https://github.com/QwenLM/Qwen2",
+      "applicable_tasks": ["text_generation", "multilingual_understanding", "reasoning"]
+    },
+    {
+      "name": "GPT-4",
+      "venue": "OpenAI 2023",
+      "type": "large_language_model",
+      "discipline": "nlp",
+      "description": "多模态大语言模型，支持文本和图像输入，推理能力业界领先",
+      "applicable_tasks": ["text_generation", "multimodal_reasoning", "code_generation", "instruction_following"]
+    },
+    {
+      "name": "BERT",
+      "venue": "NAACL 2019",
+      "type": "pretrained_encoder",
+      "discipline": "nlp",
+      "description": "双向预训练语言表征模型，通过掩码语言建模学习上下文表征",
+      "code": "https://github.com/google-research/bert",
+      "applicable_tasks": ["text_classification", "named_entity_recognition", "question_answering"]
+    },
+    {
+      "name": "T5",
+      "venue": "JMLR 2020",
+      "type": "sequence_to_sequence",
+      "discipline": "nlp",
+      "description": "文本到文本统一框架，将所有NLP任务转化为序列生成问题",
+      "code": "https://github.com/google-research/text-to-text-transfer-transformer",
+      "applicable_tasks": ["text_generation", "summarization", "translation", "question_answering"]
+    },
+    {
+      "name": "Flan-T5",
+      "venue": "ICLR 2023",
+      "type": "instruction_tuned_model",
+      "discipline": "nlp",
+      "description": "指令微调的T5模型，通过大规模指令数据增强零样本泛化能力",
+      "code": "https://github.com/google-research/t5x",
+      "applicable_tasks": ["instruction_following", "zero_shot_generalization", "text_generation"]
+    },
+    {
+      "name": "DeBERTa-v3",
+      "venue": "ICLR 2023",
+      "type": "pretrained_encoder",
+      "discipline": "nlp",
+      "description": "增强注意力解耦编码器，在自然语言理解基准上全面超越BERT",
+      "code": "https://github.com/microsoft/DeBERTa",
+      "applicable_tasks": ["text_classification", "natural_language_inference", "question_answering"]
+    },
+    {
+      "name": "RAG",
+      "venue": "NeurIPS 2020",
+      "type": "retrieval_augmented",
+      "discipline": "nlp",
+      "description": "检索增强生成框架，结合外部知识库提升语言模型事实准确性",
+      "code": "https://github.com/huggingface/transformers",
+      "applicable_tasks": ["question_answering", "knowledge_grounded_generation", "fact_verification"]
+    },
+    {
+      "name": "Longformer",
+      "venue": "arXiv 2020",
+      "type": "efficient_transformer",
+      "discipline": "nlp",
+      "description": "长文本高效建模，稀疏注意力机制支持数千token的文档处理",
+      "code": "https://github.com/allenai/longformer",
+      "applicable_tasks": ["long_document_understanding", "text_classification", "question_answering"]
+    },
+    {
+      "name": "CodeLlama",
+      "venue": "arXiv 2023",
+      "type": "code_model",
+      "discipline": "nlp",
+      "description": "代码生成专用大模型，基于LLaMA微调，支持多种编程语言",
+      "code": "https://github.com/meta-llama/codellama",
+      "applicable_tasks": ["code_generation", "code_completion", "code_understanding"]
+    },
+    {
+      "name": "Phi-3",
+      "venue": "Microsoft 2024",
+      "type": "small_language_model",
+      "discipline": "nlp",
+      "description": "小而强的语言模型，高质量数据训练实现以小博大的推理性能",
+      "code": "https://huggingface.co/microsoft/Phi-3-mini-4k-instruct",
+      "applicable_tasks": ["text_generation", "reasoning", "instruction_following", "edge_deployment"]
     }
   ]
 }

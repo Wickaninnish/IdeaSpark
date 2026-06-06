@@ -184,6 +184,20 @@ class GUIWorkflowRunner:
         if self.is_running():
             return False
         
+        # API Key 预检
+        from ideaspark.config.settings import get_settings
+        settings = get_settings()
+        if not settings.deepseek_api_key:
+            self.progress = ProgressInfo(
+                status=WorkflowStatus.ERROR,
+                phase=WorkflowPhase.ERROR,
+                error_message="未配置 DeepSeek API Key，请前往设置页面配置",
+            )
+            self.progress.add_log("错误：未配置 DeepSeek API Key")
+            logger.error("Workflow start aborted: DeepSeek API Key not configured")
+            self._notify_progress()
+            return False
+        
         self._cancel_event.clear()
         self._pause_event.set()
         
@@ -372,6 +386,14 @@ class GUIWorkflowRunner:
             
             settings = get_settings()
             settings.ensure_directories()
+            
+            # Initialize agentic search tools
+            if settings.agent_search_enabled:
+                try:
+                    from ideaspark.tools.search_toolkit import initialize_search_tools
+                    initialize_search_tools()
+                except Exception as e:
+                    logger.warning(f"Failed to initialize search tools: {e}")
             
             workflow = ResearchWorkflow()
             

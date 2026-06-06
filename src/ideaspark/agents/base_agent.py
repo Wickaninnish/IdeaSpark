@@ -1,5 +1,6 @@
 """Base agent class for IdeaSpark agents."""
 
+import json
 import logging
 from abc import ABC, abstractmethod
 from pathlib import Path
@@ -10,6 +11,7 @@ import yaml
 from ideaspark.config.settings import get_settings
 from ideaspark.llm.base import BaseLLM, Message
 from ideaspark.llm.deepseek import DeepSeekClient
+from ideaspark.tools.tool_registry import ToolDefinition, ToolRegistry
 
 logger = logging.getLogger(__name__)
 
@@ -56,13 +58,6 @@ class BaseAgent(ABC):
         discipline_id = settings.discipline
         if not discipline_id:
             discipline_id = "remote_sensing"
-            
-        if not discipline_id:
-            # 没有任何学科可用，使用空模板变量
-            self.system_prompt = self.prompt_config.get("system", "")
-            self.user_template = self.prompt_config.get("user_template", "")
-            self._discipline_vars = {}
-            return
 
         try:
             discipline = get_discipline(discipline_id)
@@ -205,6 +200,197 @@ class BaseAgent(ABC):
         self.memory.append(Message(role="assistant", content=response.content))
         
         return response.content
+
+    @staticmethod
+    def _build_tool_priority_hint(tools: list[ToolDefinition]) -> str:
+        """Build a concise priority hint string for the LLM system prompt.
+
+        Tells the model which tools are primary (use first) vs secondary (use if needed).
+        This guides the LLM to prefer higher-priority tools and avoid over-calling.
+        """
+        from ideaspark.tools.tool_registry import AGENT_TOOL_PRIORITIES
+
+        if not tools or len(tools) <= 2:
+            return ""
+
+        # Classify tools into tiers based on position in the sorted list
+        core_tools = [t.name for t in tools[:3]]  # First 3 = core
+        secondary_tools = [t.name for t in tools[3:]]  # Rest = secondary
+
+        hint = "\n### 工具优先级\n"
+        hint += f"• 优先使用: {', '.join(core_tools)}\n"
+        if secondary_tools:
+            hint += f"• 补充使用(仅在主要工具不足时): {', '.join(secondary_tools)}\n"
+        return hint
+
+    def _call_llm_with_tools(
+        self,
+        user_content: str,
+        system_content: Optional[str] = None,
+        tools: Optional[list[ToolDefinition]] = None,
+        max_tool_rounds: int = 3,
+        include_memory: bool = False,
+    ) -> str:
+        """
+        Call the LLM with tool-calling capability (ReAct pattern).
+        
+        The LLM can autonomously decide to call search tools during its reasoning.
+        Loop: LLM thinks -> calls tools -> gets results -> thinks again -> final answer.
+
+        Args:
+            user_content: User message content
+            system_content: System message (defaults to self.system_prompt)
+            tools: List of available tools. If None, gets tools from registry.
+            max_tool_rounds: Maximum number of tool-calling rounds
+            include_memory: Whether to include conversation history
+
+        Returns:
+            Final LLM response content (after all tool calls are resolved)
+        """
+        from ideaspark.config.settings import get_settings
+        settings = get_settings()
+
+        # Check if agentic search is enabled
+        if not settings.agent_search_enabled:
+            return self._call_llm(user_content, system_content, include_memory)
+
+        # Get tools from registry if not provided
+        registry = ToolRegistry.get_instance()
+        if tools is None:
+            tools = registry.get_tools_for_agent(self.name)
+
+        # If no tools available, fall back to regular call
+        if not tools:
+            return self._call_llm(user_content, system_content, include_memory)
+
+        # Get tool availability summary for degradation-aware behavior
+        availability = registry.get_tool_availability_summary(self.name)
+        degradation_hint = availability.build_degradation_hint()
+
+        # Adjust max rounds based on tool availability
+        effective_max_rounds = min(
+            max_tool_rounds or settings.agent_max_tool_rounds,
+            availability.suggested_max_rounds,
+        )
+
+        if degradation_hint:
+            logger.info(
+                f"[{self.name}] Tool degradation detected: "
+                f"available={availability.available}, "
+                f"degraded={[n for n, _ in availability.degraded]}, "
+                f"max_rounds adjusted to {effective_max_rounds}"
+            )
+
+        # Build OpenAI tools schema
+        tools_schema = registry.get_openai_tools_schema(tools)
+
+        # Build initial messages
+        messages: list[Message] = []
+        system = system_content or self.system_prompt
+        if system:
+            # Build tool priority hint for LLM
+            tool_priority_hint = self._build_tool_priority_hint(tools)
+            # Append tool-use instruction to system prompt
+            tool_instruction = (
+                "\n\n## 工具使用说明\n"
+                "你可以在思考过程中调用搜索工具来获取最新的论文、代码实现、SOTA结果等信息。"
+                "当你觉得需要验证某个想法的新颖性、查找相关工作、确认技术可行性或了解最新进展时，"
+                "请主动调用工具。你不必每次都调用工具，只在真正需要额外信息时使用。\n"
+                f"{tool_priority_hint}"
+            )
+            # Add degradation warning if tools are limited
+            if degradation_hint:
+                tool_instruction += f"\n### 工具可用性警告\n{degradation_hint}\n"
+            messages.append(Message(role="system", content=system + tool_instruction))
+
+        if include_memory:
+            messages.extend(self.memory)
+
+        messages.append(Message(role="user", content=user_content))
+
+        # ReAct loop
+        max_rounds = effective_max_rounds
+        for round_idx in range(max_rounds):
+            logger.debug(
+                f"[{self.name}] ReAct round {round_idx + 1}/{max_rounds}, "
+                f"{len(messages)} messages"
+            )
+
+            response = self.llm.chat(
+                messages, temperature=self.temperature, tools=tools_schema
+            )
+
+            # If no tool calls, we're done
+            if not response.tool_calls:
+                final_content = response.content
+                # Update memory with final result
+                self.memory.append(Message(role="user", content=user_content))
+                self.memory.append(Message(role="assistant", content=final_content))
+                logger.info(
+                    f"[{self.name}] ReAct completed after {round_idx + 1} round(s), "
+                    f"no more tool calls"
+                )
+                return final_content
+
+            # Process tool calls
+            # Add assistant message with tool_calls to the conversation
+            assistant_msg = Message(
+                role="assistant",
+                content=response.content or "",
+                tool_calls_raw=[
+                    {
+                        "id": tc.id,
+                        "type": "function",
+                        "function": {
+                            "name": tc.name,
+                            "arguments": json.dumps(tc.arguments, ensure_ascii=False),
+                        },
+                    }
+                    for tc in response.tool_calls
+                ],
+            )
+            messages.append(assistant_msg)
+
+            # Execute each tool call and append results
+            for tc in response.tool_calls:
+                logger.info(
+                    f"[{self.name}] Calling tool '{tc.name}' "
+                    f"(round {round_idx + 1})"
+                )
+                result = registry.execute_tool(tc.name, tc.arguments)
+
+                # Truncate very long results to avoid token explosion
+                if len(result) > 4000:
+                    result = result[:4000] + "\n... [结果已截断，共" + str(len(result)) + "字符]"
+
+                tool_msg = Message(
+                    role="tool",
+                    content=result,
+                    tool_call_id=tc.id,
+                )
+                messages.append(tool_msg)
+
+        # If we exhausted all rounds, make one final call without tools
+        logger.warning(
+            f"[{self.name}] ReAct reached max rounds ({max_rounds}), "
+            f"forcing final response without tools"
+        )
+        # Add a reminder to output the final answer in the required JSON format
+        messages.append(Message(
+            role="user",
+            content=(
+                "你已用完所有工具调用轮次。请根据已获取的信息，"
+                "直接输出最终结果。注意：必须严格按照要求的 JSON 格式输出，"
+                "不要输出多余的解释文字，只输出一个完整的 JSON 对象。"
+            ),
+        ))
+        response = self.llm.chat(messages, temperature=self.temperature)
+        final_content = response.content
+
+        self.memory.append(Message(role="user", content=user_content))
+        self.memory.append(Message(role="assistant", content=final_content))
+
+        return final_content
     
     def _format_user_prompt(self, **kwargs) -> str:
         """Format user prompt template with given kwargs and discipline context."""

@@ -7,6 +7,7 @@ from ideaspark.config.settings import get_settings
 from ideaspark.knowledge.vectorstore import VectorStore
 from ideaspark.models import IdeaProposal
 from ideaspark.tools.semantic_scholar import SemanticScholarClient
+from ideaspark.tools.openalex import OpenAlexClient
 from ideaspark.tools.tavily_search import TavilyClient
 
 logger = logging.getLogger(__name__)
@@ -29,37 +30,48 @@ class NoveltyChecker:
         """
         self.vector_store = vector_store or VectorStore()
         self.settings = get_settings()
-        self._search_client: Optional[Union[SemanticScholarClient, TavilyClient]] = None
+        self._search_client: Optional[Union[SemanticScholarClient, OpenAlexClient, TavilyClient]] = None
     
-    def _get_search_client(self) -> Union[SemanticScholarClient, TavilyClient]:
-        """Get the appropriate search client based on settings."""
+    def _get_search_client(self) -> Union[SemanticScholarClient, OpenAlexClient, TavilyClient]:
+        """Get the appropriate search client based on settings.
+
+        Priority: Tavily (has key) > Semantic Scholar (has key) > OpenAlex (free)
+        """
         if self._search_client:
             return self._search_client
         
         provider = self.settings.paper_search_provider.lower()
         
-        # Auto mode: prefer Tavily if API key is set
+        # Auto mode: pick best available
         if provider == "auto":
             if self.settings.tavily_api_key:
                 provider = "tavily"
-            else:
+            elif self.settings.semantic_scholar_api_key:
                 provider = "semantic_scholar"
+            else:
+                provider = "openalex"
         
         if provider == "tavily" and self.settings.tavily_api_key:
             self._search_client = TavilyClient()
-        else:
+        elif provider == "semantic_scholar" and self.settings.semantic_scholar_api_key:
             self._search_client = SemanticScholarClient()
+        else:
+            # Default to OpenAlex (free, no key required)
+            self._search_client = OpenAlexClient()
         
         return self._search_client
     
     def check_novelty(self, idea: IdeaProposal) -> dict:
         """
         Check the novelty of an idea (enhanced with combination check, Task 4).
+        
+        Returns dict with novelty info plus 'all_fetched_papers' containing all
+        papers retrieved from APIs during the check (for reference display).
         """
         query = f"{idea.title} {idea.transferred_method} {idea.painpoint}"
         
         local_results = self._check_local(query)
-        api_results = self._check_api(idea)
+        api_results, all_fetched_papers = self._check_api(idea)
         
         max_local_sim = max((r["similarity"] for r in local_results), default=0)
         
@@ -81,6 +93,7 @@ class NoveltyChecker:
             "novelty_score": self._calculate_novelty_score(local_results, api_results, combination_novel),
             "local_similar_papers": local_results[:3],
             "api_similar_papers": api_results[:3],
+            "all_fetched_papers": all_fetched_papers,
             "assessment": self._generate_assessment(is_novel, local_results, api_results),
         }
     
@@ -93,8 +106,14 @@ class NoveltyChecker:
             logger.warning(f"Error checking local vector store: {e}")
             return []
     
-    def _check_api(self, idea: IdeaProposal) -> list[dict]:
-        """Check against external API with semantic similarity (Task 4 enhanced)."""
+    def _check_api(self, idea: IdeaProposal) -> tuple[list[dict], list[dict]]:
+        """Check against external API with semantic similarity (Task 4 enhanced).
+        
+        Returns:
+            Tuple of (similar_papers, all_fetched_papers):
+            - similar_papers: papers exceeding similarity threshold
+            - all_fetched_papers: all papers fetched from API (as dicts for reference display)
+        """
         try:
             client = self._get_search_client()
             search_query = f"{idea.title} {idea.transferred_method}"
@@ -107,6 +126,20 @@ class NoveltyChecker:
                 year="2021-2026",
                 limit=10,
             )
+            
+            # Convert all fetched Paper objects to reference-friendly dicts
+            all_fetched_papers = []
+            for paper in papers:
+                all_fetched_papers.append({
+                    "paper_id": paper.paper_id,
+                    "title": paper.title,
+                    "authors": paper.authors,
+                    "abstract": paper.abstract,
+                    "venue": paper.venue,
+                    "year": paper.year,
+                    "citation_count": paper.citation_count,
+                    "url": paper.url,
+                })
             
             # Use embedding model for semantic similarity instead of word overlap
             similar = []
@@ -150,11 +183,11 @@ class NoveltyChecker:
             
             # Sort by similarity descending
             similar.sort(key=lambda x: x["similarity"], reverse=True)
-            return similar
+            return similar, all_fetched_papers
             
         except Exception as e:
             logger.warning(f"Error checking external API: {e}")
-            return []
+            return [], []
     
     def _check_combination_novelty(self, idea: IdeaProposal, api_results: list[dict]) -> bool:
         """
