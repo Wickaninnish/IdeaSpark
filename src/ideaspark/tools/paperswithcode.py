@@ -7,6 +7,7 @@ leaderboards, and implementations during their reasoning.
 
 import json
 import logging
+import time
 from typing import Optional
 
 import httpx
@@ -15,6 +16,38 @@ from tenacity import retry, retry_if_exception_type, stop_after_attempt, wait_ex
 from ideaspark.config.settings import get_settings
 
 logger = logging.getLogger(__name__)
+
+# 熔断器：记录失效的 SOTA 端点，避免反复请求返回 HTML 的端点
+_circuit_breaker: dict[str, dict] = {}  # endpoint -> {"fail_count": int, "last_fail_time": float, "open": bool}
+_CIRCUIT_THRESHOLD = 2  # 连续2次非JSON响应后熔断
+_CIRCUIT_RESET_SECONDS = 3600  # 1小时后重置熔断器
+
+
+def _is_circuit_open(endpoint: str) -> bool:
+    """检查端点是否被熔断。"""
+    if endpoint not in _circuit_breaker:
+        return False
+    cb = _circuit_breaker[endpoint]
+    if not cb["open"]:
+        return False
+    # 超过重置时间后自动关闭熔断器
+    if time.time() - cb["last_fail_time"] > _CIRCUIT_RESET_SECONDS:
+        _circuit_breaker.pop(endpoint, None)
+        logger.info(f"Circuit breaker reset for PWC endpoint: {endpoint}")
+        return False
+    return True
+
+
+def _record_circuit_failure(endpoint: str):
+    """记录端点失败，达到阈值后开启熔断。"""
+    if endpoint not in _circuit_breaker:
+        _circuit_breaker[endpoint] = {"fail_count": 0, "last_fail_time": 0, "open": False}
+    cb = _circuit_breaker[endpoint]
+    cb["fail_count"] += 1
+    cb["last_fail_time"] = time.time()
+    if cb["fail_count"] >= _CIRCUIT_THRESHOLD:
+        cb["open"] = True
+        logger.warning(f"Circuit breaker OPEN for PWC endpoint: {endpoint}")
 
 
 class PapersWithCodeClient:
@@ -38,8 +71,24 @@ class PapersWithCodeClient:
         self.client = httpx.Client(
             base_url=self.base_url,
             timeout=30.0,
+            follow_redirects=True,
             headers={"Accept": "application/json"},
         )
+
+    def _safe_json(self, response: httpx.Response, endpoint: str) -> dict | list:
+        """Safely parse JSON response, handling 302 redirects and non-JSON responses.
+
+        PapersWithCode API may return 302 redirects or HTML when endpoints change.
+        This method checks Content-Type before attempting JSON parsing.
+        """
+        content_type = response.headers.get("content-type", "")
+        if "application/json" not in content_type:
+            logger.warning(
+                f"PapersWithCode '{endpoint}' returned non-JSON response "
+                f"(status={response.status_code}, content-type={content_type})"
+            )
+            return []
+        return response.json()
 
     @retry(
         stop=stop_after_attempt(3),
@@ -61,10 +110,19 @@ class PapersWithCodeClient:
 
         logger.info(f"PapersWithCode search: '{query}' (limit={limit})")
 
+        # Skip the call entirely if this endpoint has already been circuit-broken
+        # (PWC v2 API is frequently down and serves HTML — don't hammer it).
+        if _is_circuit_open("/search/"):
+            logger.info("PWC '/search/' circuit-open, skipping")
+            return []
+
         try:
             response = self.client.get("/search/", params=params)
             response.raise_for_status()
-            data = response.json()
+            data = self._safe_json(response, "/search/")
+            if not isinstance(data, dict):
+                _record_circuit_failure("/search/")
+                return []
 
             papers = []
             for item in data.get("results", [])[:limit]:
@@ -122,6 +180,11 @@ class PapersWithCodeClient:
             else:
                 endpoint = f"/task/{task_slug}"
 
+            # 熔断器检查：跳过已知失效的端点
+            if _is_circuit_open(endpoint):
+                logger.info(f"PWC SOTA endpoint circuit-open, skipping: {endpoint}")
+                return self._search_sota_fallback(task, dataset, limit)
+
             response = self.client.get(endpoint)
 
             if response.status_code == 404:
@@ -129,10 +192,13 @@ class PapersWithCodeClient:
                 return self._search_sota_fallback(task, dataset, limit)
 
             response.raise_for_status()
-            data = response.json()
+            data = self._safe_json(response, endpoint)
+            if not isinstance(data, dict):
+                # 非 JSON 响应，记录熔断失败
+                _record_circuit_failure(endpoint)
+                return self._search_sota_fallback(task, dataset, limit)
 
             results = []
-            # Parse SOTA entries from the task page
             for row in data.get("rows", [])[:limit]:
                 results.append({
                     "method": row.get("model_name", ""),
@@ -159,16 +225,23 @@ class PapersWithCodeClient:
             return []
 
     def _search_sota_fallback(self, task: str, dataset: str, limit: int) -> list[dict]:
-        """Fallback: search for SOTA by querying evaluation tables."""
+        """Fallback: search for SOTA by querying evaluation tables.
+
+        If PWC evaluations endpoint also fails, falls back to
+        OpenAlex + paper search to provide baseline information.
+        """
         try:
             query = f"{task} {dataset}".strip()
             params = {"q": query, "page": 1, "items_per_page": limit}
             response = self.client.get("/evaluations/", params=params)
 
             if response.status_code != 200:
-                return []
+                return self._search_sota_openalex_fallback(task, dataset, limit)
 
-            data = response.json()
+            data = self._safe_json(response, "/evaluations/")
+            if not isinstance(data, dict):
+                return self._search_sota_openalex_fallback(task, dataset, limit)
+
             results = []
             for item in data.get("results", [])[:limit]:
                 results.append({
@@ -181,11 +254,49 @@ class PapersWithCodeClient:
                     "task": item.get("task", {}).get("name", ""),
                 })
 
+            if not results:
+                return self._search_sota_openalex_fallback(task, dataset, limit)
+
             logger.info(f"PapersWithCode SOTA fallback: {len(results)} results")
             return results
 
         except Exception as e:
             logger.debug(f"PapersWithCode SOTA fallback failed: {e}")
+            return self._search_sota_openalex_fallback(task, dataset, limit)
+
+    def _search_sota_openalex_fallback(self, task: str, dataset: str, limit: int) -> list[dict]:
+        """Ultimate fallback: use OpenAlex paper search to find baseline papers.
+
+        When PWC endpoints are completely unavailable, this provides
+        a minimal baseline by searching for papers on the task/dataset.
+        """
+        try:
+            from ideaspark.tools.openalex import OpenAlexClient
+
+            query = f"{task} {dataset} state of the art benchmark".strip()
+            client = OpenAlexClient()
+            papers = client.search_papers(query=query, limit=limit)
+            client.close()
+
+            results = []
+            for p in papers:
+                results.append({
+                    "method": "",
+                    "paper_title": p.title,
+                    "paper_url": p.url,
+                    "code_url": "",
+                    "metrics": {},
+                    "dataset": dataset,
+                    "task": task,
+                    "citations": p.citation_count,
+                    "source": "openalex_fallback",
+                })
+
+            logger.info(f"SOTA OpenAlex fallback: {len(results)} results")
+            return results
+
+        except Exception as e:
+            logger.debug(f"SOTA OpenAlex fallback failed: {e}")
             return []
 
     @retry(
@@ -208,10 +319,19 @@ class PapersWithCodeClient:
 
         logger.info(f"PapersWithCode methods search: '{query}'")
 
+        # Skip if this endpoint is circuit-broken (PWC v2 /methods/ serves HTML
+        # when the API is down — avoid repeated dead calls each ReAct round).
+        if _is_circuit_open("/methods/"):
+            logger.info("PWC '/methods/' circuit-open, skipping")
+            return []
+
         try:
             response = self.client.get("/methods/", params=params)
             response.raise_for_status()
-            data = response.json()
+            data = self._safe_json(response, "/methods/")
+            if not isinstance(data, dict):
+                _record_circuit_failure("/methods/")
+                return []
 
             methods = []
             for item in data.get("results", [])[:limit]:

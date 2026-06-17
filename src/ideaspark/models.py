@@ -84,10 +84,25 @@ class Paper:
     url: str
     pdf_url: Optional[str] = None
     tldr: Optional[str] = None
+    full_text_sections: Optional[dict[str, str]] = None  # Parsed PDF sections: {section_name: text}
     
     def to_document_text(self) -> str:
-        """Convert paper to text for embedding."""
-        return f"Title: {self.title}\n\nAbstract: {self.abstract}\n\nVenue: {self.venue} ({self.year})"
+        """Convert paper to text for embedding.
+        
+        Includes full text sections when available for richer context.
+        """
+        parts = [f"Title: {self.title}", f"\nAbstract: {self.abstract}", f"\nVenue: {self.venue} ({self.year})"]
+        
+        if self.full_text_sections:
+            # Include key sections: method, experiment, conclusion
+            for section_key in ("method", "methodology", "proposed method", "experiment", "experiments",
+                                "experimental", "conclusion", "conclusions", "result", "results"):
+                for key, text in self.full_text_sections.items():
+                    if section_key in key.lower() and text:
+                        parts.append(f"\n{key.title()}: {text[:2000]}")  # Cap section length
+                        break
+        
+        return "".join(parts)
     
     def to_bibtex(self) -> str:
         """Generate BibTeX entry for this paper."""
@@ -165,8 +180,9 @@ class IdeaProposal:
     hypothesis: str
     expected_gain: str
     key_components: list[str] = field(default_factory=list)
+    technical_approach: str = ""   # Detailed 200-300 word approach from Ideation LLM
     timestamp: datetime = field(default_factory=datetime.now)
-    
+
     def to_dict(self) -> dict:
         """Convert to dictionary for serialization."""
         return {
@@ -179,6 +195,7 @@ class IdeaProposal:
             "hypothesis": self.hypothesis,
             "expected_gain": self.expected_gain,
             "key_components": self.key_components,
+            "technical_approach": self.technical_approach,
             "timestamp": self.timestamp.isoformat(),
         }
 
@@ -353,8 +370,8 @@ class ExperimentConfig:
     """Experiment configuration (Task Config) for the final idea."""
     experiment_id: str
     idea: IdeaProposal
-    review: ReviewResult
-    code_feasibility: CodeFeasibility
+    review: Optional[ReviewResult] = None
+    code_feasibility: Optional[CodeFeasibility] = None
     
     # Model configuration
     architecture: str = ""
@@ -384,7 +401,7 @@ class ExperimentConfig:
             "metadata": {
                 "generated_at": datetime.now().isoformat(),
                 "idea_title": self.idea.title,
-                "review_score": self.review.overall_score,
+                "review_score": self.review.overall_score if self.review else None,
             },
             "model": {
                 "architecture": self.architecture,
@@ -566,6 +583,7 @@ class RelationType(str, Enum):
 class VerificationAction(str, Enum):
     """验证决策动作。"""
     ACCEPT = "accept"
+    CONDITIONAL_ACCEPT = "conditional_accept"   # Accepted with caveats (evidence insufficient but not contradictory)
     TARGETED_REFINEMENT = "targeted_refinement"
     REJECT = "reject"
     CONTINUE_SEARCH = "continue_search"
@@ -611,6 +629,12 @@ class EvidenceItem:
     url: str
     relevance_score: float  # 0-1
     relation_type: RelationType
+    # H3: whether this evidence was reconciled against a document the tools
+    # actually retrieved. Defaults True for legacy/manually-built items; the
+    # VerificationAgent reconciliation step explicitly sets it False for
+    # evidence that cannot be matched to a retrieved doc (or was produced with
+    # no tool call), so only that path can fail an item closed.
+    grounded: bool = True
 
     def to_dict(self) -> dict:
         """Convert to dictionary for serialization."""
@@ -621,6 +645,7 @@ class EvidenceItem:
             "url": self.url,
             "relevance_score": self.relevance_score,
             "relation_type": self.relation_type.value,
+            "grounded": self.grounded,
         }
 
     @classmethod
@@ -633,6 +658,7 @@ class EvidenceItem:
             url=data.get("url", ""),
             relevance_score=data.get("relevance_score", 0.0),
             relation_type=RelationType(data.get("relation_type", "neutral")),
+            grounded=data.get("grounded", True),
         )
 
 

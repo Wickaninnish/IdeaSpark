@@ -10,6 +10,7 @@ from rich.console import Console
 from rich.panel import Panel
 from rich.progress import Progress, SpinnerColumn, TextColumn
 
+from ideaspark.application.state_codec import serialize_state
 from ideaspark.config.settings import get_settings
 from ideaspark.graph.state import ResearchState
 from ideaspark.graph.workflow import ResearchWorkflow
@@ -205,21 +206,6 @@ class ResearchOrchestrator:
         else:
             return idea.id
     
-    def _find_existing_output_dir(self, idea_id: str) -> Optional[Path]:
-        """Find an existing output directory for the given idea_id."""
-        if not self.settings.experiments_dir.exists():
-            return None
-        # Search for directories ending with the idea_id, return the most recent one
-        matches = [
-            d for d in self.settings.experiments_dir.iterdir()
-            if d.is_dir() and d.name.endswith(f"_{idea_id}")
-        ]
-        if not matches:
-            return None
-        # Sort by name (which starts with timestamp) to get the latest
-        matches.sort(key=lambda d: d.name, reverse=True)
-        return matches[0]
-    
     def _create_output_dir(self, state: ResearchState) -> Path:
         """Create output directory for experiment."""
         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
@@ -270,7 +256,7 @@ class ResearchOrchestrator:
                 json.dump(plan_data, f, ensure_ascii=False, indent=2, default=str)
             result["files"]["experiment_plan"] = str(plan_path)
         
-        # Save experiment plan (Markdown) - detailed blueprint for experimenters
+        # Save experiment plan (Markdown)
         plan_markdown = state.get("experiment_plan_markdown", "")
         if plan_markdown:
             plan_md_path = output_dir / "experiment_plan.md"
@@ -278,15 +264,13 @@ class ResearchOrchestrator:
                 f.write(plan_markdown)
             result["files"]["experiment_plan_md"] = str(plan_md_path)
         
-        # Save result template (dynamic template based on experiment plan)
+        # Save result template
         result_template = state.get("experiment_result_template")
         if result_template:
             template_path = output_dir / "results_template.json"
             with open(template_path, "w", encoding="utf-8") as f:
                 json.dump(result_template, f, ensure_ascii=False, indent=2)
             result["files"]["result_template"] = str(template_path)
-        
-        # Note: Paper generation has been moved to a separate workflow
         
         # Save workflow logs
         logs = state.get("logs", [])
@@ -298,38 +282,17 @@ class ResearchOrchestrator:
         
         # Save full state (for debugging)
         state_path = output_dir / "final_state.json"
-        serializable_state = self._serialize_state(state)
+        serializable_state = serialize_state(state)
         with open(state_path, "w", encoding="utf-8") as f:
             json.dump(serializable_state, f, ensure_ascii=False, indent=2)
         result["files"]["state"] = str(state_path)
         
         return result
     
-    def _serialize_state(self, state: ResearchState) -> dict:
-        """Convert state to JSON-serializable dict."""
-        result = {}
-        
-        for key, value in state.items():
-            if hasattr(value, "to_dict"):
-                result[key] = value.to_dict()
-            elif isinstance(value, list):
-                result[key] = [
-                    item.to_dict() if hasattr(item, "to_dict")
-                    else item if isinstance(item, (dict, str, int, float, bool, type(None)))
-                    else str(item)
-                    for item in value
-                ]
-            elif value is None or isinstance(value, (str, int, float, bool, dict)):
-                result[key] = value
-            else:
-                result[key] = str(value)
-        
-        return result
-    
     def _print_summary(self, state: ResearchState, result: dict) -> None:
         """Print execution summary."""
         idea = state.get("final_idea")
-        review = state.get("final_review")
+        verification = state.get("verification_result")
         
         # Handle both object and dict forms
         if idea is None:
@@ -343,75 +306,24 @@ class ResearchOrchestrator:
         summary_parts = ["[bold green]Research Complete![/bold green]\n"]
         summary_parts.append(f"[bold]Final Idea:[/bold] {idea_title}")
         
-        if review:
-            if isinstance(review, dict):
-                overall = review.get("overall_score", "N/A")
-                decision = review.get("decision", "N/A")
-                summary_parts.append(f"[bold]Review Score:[/bold] {overall}/5")
+        if verification:
+            if isinstance(verification, dict):
+                confidence = verification.get("overall_confidence", "N/A")
+                decision = verification.get("final_decision", "N/A")
+                summary_parts.append(f"[bold]Verification Confidence:[/bold] {confidence}")
                 summary_parts.append(f"[bold]Decision:[/bold] {decision}")
             else:
-                summary_parts.append(f"[bold]Review Score:[/bold] {review.overall_score:.2f}/5")
-                summary_parts.append(f"[bold]Decision:[/bold] {review.decision.value}")
+                summary_parts.append(f"[bold]Verification:[/bold] {verification}")
         else:
-            summary_parts.append("[bold]Review Score:[/bold] N/A")
+            summary_parts.append("[bold]Verification:[/bold] N/A")
         
-        summary_parts.append(f"[bold]Iterations:[/bold] {state.get('iteration', 0)}")
+        # Iterations: 优先用 iteration，fallback 到 verification_round
+        iteration = state.get("iteration", 0) or state.get("verification_round", 0)
+        summary_parts.append(f"[bold]Iterations:[/bold] {iteration}")
         
         summary_parts.append(f"\n[bold]Output Directory:[/bold]\n{result['output_dir']}")
         
         console.print("\n")
         console.print(Panel.fit("\n".join(summary_parts), title="Summary"))
     
-    def resume_from_state(self, state: dict, output_dir: Optional[Path] = None) -> Optional[dict]:
-        """
-        Resume workflow from a saved checkpoint state.
-        
-        This is used after users upload experiment results and want to
-        continue the workflow (parsing results -> writing paper).
-        
-        Args:
-            state: Saved state dict from checkpoint
-            output_dir: Explicit output directory to use. If None, auto-detect
-                        or create a new one.
-            
-        Returns:
-            Dict with results and output paths, or None
-        """
-        console.print(Panel.fit(
-            "[bold]IdeaSpark Workflow Resume[/bold]\n"
-            f"Results path: {state.get('user_results_path', 'N/A')}\n"
-            f"Visualization: {state.get('user_visualization_desc', 'N/A')}",
-            title="Resuming",
-        ))
-        
-        # Import needed modules
-        from ideaspark.graph.nodes import parse_results
-        from ideaspark.graph.state import ResearchState
-        
-        # Run remaining pipeline steps manually since we're resuming
-        # Step 1: Parse results
-        console.print("[bold blue]Step 1: Parsing experiment results...[/bold blue]")
-        update = parse_results(state)
-        state.update(update)
-        
-        if state.get("error_message"):
-            console.print(f"[bold red]Error: {state['error_message']}[/bold red]")
-            return None
-        
-        # Note: Paper writing workflow has been moved to a separate module
-        # The resume process now ends after parsing results
-        
-        # Save outputs - use explicit output_dir, or find existing, or create new
-        if output_dir is None:
-            idea_id = self._get_idea_id(state)
-            existing_dir = self._find_existing_output_dir(idea_id)
-            if existing_dir:
-                output_dir = existing_dir
-                console.print(f"[bold green]Reusing existing output directory: {existing_dir.name}[/bold green]")
-            else:
-                output_dir = self._create_output_dir(state)
-        result = self._save_outputs(state, output_dir)
-        
-        self._print_summary(state, result)
-        
-        return result
+

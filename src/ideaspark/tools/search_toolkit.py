@@ -9,11 +9,35 @@ capabilities. Call `initialize_search_tools()` at application startup.
 
 import json
 import logging
+from datetime import datetime
 from typing import Optional
 
 from ideaspark.tools.tool_registry import ToolDefinition, ToolRegistry
 
 logger = logging.getLogger(__name__)
+
+# arXiv 熔断器状态 — 连续失败后跳过后续调用，避免浪费时间
+_arxiv_circuit_open: bool = False
+_arxiv_fail_count: int = 0
+_ARXIV_CIRCUIT_THRESHOLD: int = 3  # 连续3次失败后熔断
+
+
+def _current_year() -> int:
+    """Return the current year for dynamic year filtering."""
+    return datetime.now().year
+
+
+def _format_paper(p, abstract_len: int = 300) -> dict:
+    """Format a paper result into a standardized dict."""
+    return {
+        "title": p.title,
+        "authors": p.authors[:3],
+        "year": p.year,
+        "venue": p.venue,
+        "citations": p.citation_count,
+        "abstract": (p.abstract or "")[:abstract_len],
+        "url": p.url,
+    }
 
 
 # ============================================================================
@@ -44,23 +68,11 @@ def _search_papers_semantic_scholar(query: str, limit: int = 5, year_start: int 
 
     try:
         client = SemanticScholarClient()
-        year_filter = f"{year_start}-2026"
+        year_filter = f"{year_start}-{_current_year()}"
         papers = client.search_papers(query=query, limit=limit, year=year_filter)
         client.close()
 
-        results = []
-        for p in papers:
-            results.append({
-                "title": p.title,
-                "authors": p.authors[:3],
-                "year": p.year,
-                "venue": p.venue,
-                "citations": p.citation_count,
-                "abstract": (p.abstract or "")[:300],
-                "url": p.url,
-            })
-
-        return json.dumps(results, ensure_ascii=False)
+        return json.dumps([_format_paper(p) for p in papers], ensure_ascii=False)
 
     except Exception as e:
         logger.error(f"search_papers (Semantic Scholar) failed: {e}")
@@ -75,23 +87,11 @@ def _search_papers_openalex(query: str, limit: int = 5, year_start: int = 2021) 
 
     try:
         client = OpenAlexClient()
-        year_filter = f"{year_start}-2026"
+        year_filter = f"{year_start}-{_current_year()}"
         papers = client.search_papers(query=query, limit=limit, year=year_filter)
         client.close()
 
-        results = []
-        for p in papers:
-            results.append({
-                "title": p.title,
-                "authors": p.authors[:3],
-                "year": p.year,
-                "venue": p.venue,
-                "citations": p.citation_count,
-                "abstract": (p.abstract or "")[:300],
-                "url": p.url,
-            })
-
-        return json.dumps(results, ensure_ascii=False)
+        return json.dumps([_format_paper(p) for p in papers], ensure_ascii=False)
 
     except Exception as e:
         logger.error(f"search_papers (OpenAlex) failed: {e}")
@@ -179,9 +179,10 @@ def _search_sota(task: str, dataset: str = "", limit: int = 10) -> str:
 def _search_local_kb(query: str, top_k: int = 5) -> str:
     """Search the local vector store (ChromaDB cache)."""
     try:
-        from ideaspark.knowledge.vectorstore import VectorStore
+        # P1-3: 复用全局单例，避免每次调用都重新加载 SentenceTransformer
+        from ideaspark.graph.nodes import get_vector_store
 
-        store = VectorStore()
+        store = get_vector_store()
         results = store.hybrid_search(query=query, top_k=top_k)
 
         formatted = []
@@ -221,7 +222,10 @@ def _find_similar_papers(paper_id: str, limit: int = 5) -> str:
 
 
 def _find_similar_papers_semantic_scholar(paper_id: str, limit: int = 5) -> str:
-    """Find similar papers via Semantic Scholar."""
+    """Find similar papers via Semantic Scholar.
+
+    On failure (429, 405, etc.), automatically falls back to OpenAlex.
+    """
     from ideaspark.tools.semantic_scholar import SemanticScholarClient
 
     try:
@@ -229,19 +233,12 @@ def _find_similar_papers_semantic_scholar(paper_id: str, limit: int = 5) -> str:
         papers = client.find_similar_papers(paper_id=paper_id, limit=limit)
         client.close()
 
-        results = []
-        for p in papers:
-            results.append({
-                "title": p.title,
-                "authors": p.authors[:3],
-                "year": p.year,
-                "venue": p.venue,
-                "citations": p.citation_count,
-                "abstract": (p.abstract or "")[:300],
-                "url": p.url,
-            })
+        if papers:
+            return json.dumps([_format_paper(p) for p in papers], ensure_ascii=False)
 
-        return json.dumps(results, ensure_ascii=False)
+        # 空结果也回退到 OpenAlex
+        logger.info("S2 returned empty results for similar papers, falling back to OpenAlex...")
+        return _find_similar_papers_openalex(paper_id, limit)
 
     except Exception as e:
         logger.error(f"find_similar_papers (Semantic Scholar) failed: {e}")
@@ -259,19 +256,7 @@ def _find_similar_papers_openalex(paper_id: str, limit: int = 5) -> str:
         papers = client.find_similar_papers(paper_id=paper_id, limit=limit)
         client.close()
 
-        results = []
-        for p in papers:
-            results.append({
-                "title": p.title,
-                "authors": p.authors[:3],
-                "year": p.year,
-                "venue": p.venue,
-                "citations": p.citation_count,
-                "abstract": (p.abstract or "")[:300],
-                "url": p.url,
-            })
-
-        return json.dumps(results, ensure_ascii=False)
+        return json.dumps([_format_paper(p) for p in papers], ensure_ascii=False)
 
     except Exception as e:
         logger.error(f"find_similar_papers (OpenAlex) failed: {e}")
@@ -296,6 +281,12 @@ def _search_methods(query: str, limit: int = 5) -> str:
 
 def _search_arxiv(query: str, limit: int = 10, categories: Optional[list] = None) -> str:
     """Search arXiv for latest preprints."""
+    global _arxiv_circuit_open, _arxiv_fail_count
+
+    if _arxiv_circuit_open:
+        logger.info("arXiv circuit breaker open — skipping search")
+        return json.dumps([])
+
     from ideaspark.config.settings import get_settings
     from ideaspark.tools.arxiv_search import ArxivClient
 
@@ -304,6 +295,9 @@ def _search_arxiv(query: str, limit: int = 10, categories: Optional[list] = None
         client = ArxivClient()
         cats = categories or settings.arxiv_categories
         papers = client.search_papers(query=query, limit=limit, categories=cats)
+
+        # 成功则重置失败计数
+        _arxiv_fail_count = 0
 
         results = []
         for p in papers:
@@ -320,7 +314,13 @@ def _search_arxiv(query: str, limit: int = 10, categories: Optional[list] = None
         return json.dumps(results, ensure_ascii=False)
 
     except Exception as e:
-        logger.error(f"search_arxiv failed: {e}")
+        _arxiv_fail_count += 1
+        logger.error(f"search_arxiv failed ({_arxiv_fail_count}/{_ARXIV_CIRCUIT_THRESHOLD}): {e}")
+        if _arxiv_fail_count >= _ARXIV_CIRCUIT_THRESHOLD:
+            _arxiv_circuit_open = True
+            logger.warning(
+                "arXiv circuit breaker OPEN — skipping all future arXiv calls this session"
+            )
         return json.dumps({"error": str(e)})
 
 
@@ -358,7 +358,6 @@ def _extract_content(url: str) -> str:
 
 def _search_memory(query: str, memory_type: Optional[str] = None, top_k: int = 5, **kwargs) -> str:
     """Search the self-growing research memory (multi-type)."""
-    from ideaspark.knowledge.vectorstore import VectorStore
     from ideaspark.models import MemoryType
 
     # Accept 'limit' as alias for 'top_k' (LLM sometimes uses this name)
@@ -366,7 +365,10 @@ def _search_memory(query: str, memory_type: Optional[str] = None, top_k: int = 5
         top_k = int(kwargs["limit"])
 
     try:
-        store = VectorStore()
+        # P1-3: 复用全局单例，避免每次调用都重新加载 SentenceTransformer
+        from ideaspark.graph.nodes import get_vector_store
+
+        store = get_vector_store()
         mt = None
         if memory_type:
             try:

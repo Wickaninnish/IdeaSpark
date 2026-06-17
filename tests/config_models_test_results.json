@@ -1,0 +1,14 @@
+{
+  "passed": [
+    "Config: get_settings",
+    "Config: API Key configured",
+    "Config: deepseek_model",
+    "Config: feature flags",
+    "Config: path resolution",
+    "Config: ensure_directories",
+    "Config: disciplines",
+    "Models: all"
+  ],
+  "failed": [],
+  "errors": []
+}

@@ -9,11 +9,20 @@ from typing import Any, Optional
 import yaml
 
 from ideaspark.config.settings import get_settings
-from ideaspark.llm.base import BaseLLM, Message
+from ideaspark.llm.base import BaseLLM, Message, TaskType
 from ideaspark.llm.deepseek import DeepSeekClient
 from ideaspark.tools.tool_registry import ToolDefinition, ToolRegistry
 
 logger = logging.getLogger(__name__)
+
+# TaskType → reasoning_effort 映射（P0-2: 按任务类型路由推理深度）
+_EFFORT_BY_TASK = {
+    TaskType.REASONING: "high",
+    TaskType.CREATIVE: "medium",
+    TaskType.CODING: "medium",
+    TaskType.GENERAL: "low",
+    TaskType.FAST: "low",
+}
 
 
 class BaseAgent(ABC):
@@ -42,6 +51,7 @@ class BaseAgent(ABC):
         self.temperature = temperature
         self.task_type = task_type
         self.memory: list[Message] = []
+        self._collected_papers: list[dict] = []  # Agent ReAct 搜到的论文，供节点回写 state
 
         # Load prompt template
         self.prompt_config = self._load_prompt_config(prompt_file)
@@ -63,6 +73,7 @@ class BaseAgent(ABC):
             discipline = get_discipline(discipline_id)
         except (ValueError, KeyError):
             self.system_prompt = self.prompt_config.get("system", "")
+            self.system_prompt += self._build_optional_prompt_sections()
             self.user_template = self.prompt_config.get("user_template", "")
             self._discipline_vars = {}
             return
@@ -89,6 +100,10 @@ class BaseAgent(ABC):
             self.system_prompt = raw_system.format(**template_vars)
         except (KeyError, IndexError):
             self.system_prompt = raw_system
+
+        # H5: Inject optional prompt sections (rubric/few-shot/etc.) that the
+        # YAML defines but the base template assembly previously ignored.
+        self.system_prompt += self._build_optional_prompt_sections()
         
         # Format user template
         raw_user = self.prompt_config.get("user_template", "")
@@ -192,14 +207,100 @@ class BaseAgent(ABC):
         messages.append(Message(role="user", content=user_content))
         
         logger.debug(f"[{self.name}] Calling LLM with {len(messages)} messages")
-        
-        response = self.llm.chat(messages, temperature=self.temperature)
+
+        # P0-2: 按 TaskType 路由 reasoning_effort
+        effort = _EFFORT_BY_TASK.get(self.task_type) if self.task_type else None
+        response = self.llm.chat(messages, temperature=self.temperature, reasoning_effort=effort)
         
         # Update memory
         self.memory.append(Message(role="user", content=user_content))
         self.memory.append(Message(role="assistant", content=response.content))
-        
+
         return response.content
+
+    @staticmethod
+    def extract_json(response: str, array: bool = False) -> Any:
+        """M8: Robustly extract and parse a JSON object/array from LLM text.
+
+        Strips ```json fences, then tries a direct parse before falling back
+        to a greedy brace/bracket regex. Raises ValueError on failure so callers
+        can trigger a retry.
+
+        Args:
+            response: Raw LLM text.
+            array: If True, target a top-level JSON array; else a JSON object.
+
+        Returns:
+            Parsed JSON (dict or list).
+        """
+        import re as _re
+
+        if not response:
+            raise ValueError("Empty response")
+
+        text = response.strip()
+        # Strip code fences if present
+        fence = _re.search(r"```(?:json)?\s*([\s\S]*?)```", text)
+        if fence:
+            text = fence.group(1).strip()
+
+        # Try direct parse first
+        try:
+            return json.loads(text)
+        except json.JSONDecodeError:
+            pass
+
+        pattern = r"\[[\s\S]*\]" if array else r"\{[\s\S]*\}"
+        match = _re.search(pattern, text)
+        if not match:
+            raise ValueError("No JSON found in response")
+        return json.loads(match.group())
+
+    def _call_llm_json(
+        self,
+        user_content: str,
+        schema_hint: str = "",
+        array: bool = False,
+        system_content: Optional[str] = None,
+    ) -> Any:
+        """M8: Call the LLM and parse JSON, retrying ONCE on parse failure.
+
+        The API-level retry in the client handles transport errors; this adds a
+        parse-level retry: when the model returns unparseable text, we re-call it
+        once with a corrective instruction before giving up.
+
+        Args:
+            user_content: User message.
+            schema_hint: Optional schema/format reminder injected into the retry.
+            array: Whether the expected top-level JSON is an array.
+            system_content: Optional system override.
+
+        Returns:
+            Parsed JSON (dict or list).
+
+        Raises:
+            ValueError: If both the initial call and the retry fail to parse.
+        """
+        response = self._call_llm(user_content, system_content)
+        try:
+            return self.extract_json(response, array=array)
+        except (json.JSONDecodeError, ValueError) as e:
+            logger.warning(
+                f"[{self.name}] JSON parse failed ({e}); retrying once with "
+                f"corrective instruction"
+            )
+
+        corrective = (
+            "你上一次的输出不是合法的 JSON，无法被解析。"
+            "请只输出一个" + ("JSON 数组" if array else "JSON 对象") +
+            "，不要包含任何解释文字、markdown 代码块标记或多余内容。"
+        )
+        if schema_hint:
+            corrective += f"\n必须严格符合以下格式：\n{schema_hint}"
+        retry_prompt = f"{user_content}\n\n{corrective}"
+
+        response = self._call_llm(retry_prompt, system_content)
+        return self.extract_json(response, array=array)
 
     @staticmethod
     def _build_tool_priority_hint(tools: list[ToolDefinition]) -> str:
@@ -247,6 +348,8 @@ class BaseAgent(ABC):
         Returns:
             Final LLM response content (after all tool calls are resolved)
         """
+        import time as _time
+
         from ideaspark.config.settings import get_settings
         settings = get_settings()
 
@@ -308,6 +411,13 @@ class BaseAgent(ABC):
 
         messages.append(Message(role="user", content=user_content))
 
+        # P0: Agent-level timing
+        agent_start = _time.perf_counter()
+        total_tool_calls = 0
+
+        # P0-2: 按 TaskType 路由 reasoning_effort（ReAct 循环中带 tools 时不设 effort）
+        effort = _EFFORT_BY_TASK.get(self.task_type) if self.task_type else None
+
         # ReAct loop
         max_rounds = effective_max_rounds
         for round_idx in range(max_rounds):
@@ -317,7 +427,8 @@ class BaseAgent(ABC):
             )
 
             response = self.llm.chat(
-                messages, temperature=self.temperature, tools=tools_schema
+                messages, temperature=self.temperature, tools=tools_schema,
+                reasoning_effort=None,  # ReAct 带 tools 时不设 effort
             )
 
             # If no tool calls, we're done
@@ -326,9 +437,14 @@ class BaseAgent(ABC):
                 # Update memory with final result
                 self.memory.append(Message(role="user", content=user_content))
                 self.memory.append(Message(role="assistant", content=final_content))
+                elapsed_ms = round((_time.perf_counter() - agent_start) * 1000, 1)
                 logger.info(
                     f"[{self.name}] ReAct completed after {round_idx + 1} round(s), "
-                    f"no more tool calls"
+                    f"no more tool calls, elapsed={elapsed_ms}ms, tool_calls={total_tool_calls}"
+                )
+                # P0: Write agent timing trace
+                self._emit_agent_timing(
+                    elapsed_ms, total_tool_calls, round_idx + 1, response.usage
                 )
                 return final_content
 
@@ -353,11 +469,21 @@ class BaseAgent(ABC):
 
             # Execute each tool call and append results
             for tc in response.tool_calls:
+                total_tool_calls += 1
                 logger.info(
                     f"[{self.name}] Calling tool '{tc.name}' "
                     f"(round {round_idx + 1})"
                 )
                 result = registry.execute_tool(tc.name, tc.arguments)
+
+                # P0-1: 论文类工具结果收集到 _collected_papers
+                if tc.name in ToolRegistry.PAPER_TOOLS:
+                    try:
+                        papers = json.loads(result)
+                        if isinstance(papers, list):
+                            self._collected_papers.extend(papers)
+                    except (json.JSONDecodeError, TypeError):
+                        pass
 
                 # Truncate very long results to avoid token explosion
                 if len(result) > 4000:
@@ -384,13 +510,42 @@ class BaseAgent(ABC):
                 "不要输出多余的解释文字，只输出一个完整的 JSON 对象。"
             ),
         ))
-        response = self.llm.chat(messages, temperature=self.temperature)
+        response = self.llm.chat(messages, temperature=self.temperature, reasoning_effort=effort)
         final_content = response.content
 
         self.memory.append(Message(role="user", content=user_content))
         self.memory.append(Message(role="assistant", content=final_content))
 
+        elapsed_ms = round((_time.perf_counter() - agent_start) * 1000, 1)
+        self._emit_agent_timing(
+            elapsed_ms, total_tool_calls, max_rounds, response.usage
+        )
+
         return final_content
+
+    def _emit_agent_timing(
+        self,
+        elapsed_ms: float,
+        tool_calls: int,
+        rounds: int,
+        usage: Optional[dict] = None,
+    ) -> None:
+        """Write agent-level timing trace to timing_trace.jsonl."""
+        from ideaspark.config.settings import get_settings
+        settings = get_settings()
+        if not settings.timing_trace_enabled:
+            return
+        try:
+            from ideaspark.graph.nodes import _append_timing_trace
+            _append_timing_trace({
+                "agent": self.name,
+                "elapsed_ms": elapsed_ms,
+                "tool_calls": tool_calls,
+                "react_rounds": rounds,
+                "token_usage": usage,
+            })
+        except Exception as e:
+            logger.debug(f"Failed to emit agent timing: {e}")
     
     def _format_user_prompt(self, **kwargs) -> str:
         """Format user prompt template with given kwargs and discipline context."""
@@ -414,9 +569,101 @@ class BaseAgent(ABC):
                 lines.append(f'    - "{mod}"')
         return "\n".join(lines)
 
+    def _build_optional_prompt_sections(self) -> str:
+        """H5: Build and append optional prompt sections defined in the YAML.
+
+        The prompt YAMLs may define rich auxiliary sections (scoring_rubric,
+        few_shot_examples, complexity_guidelines, reference_modules) that the
+        base template assembly otherwise ignores. This helper renders any
+        present sections into a single clearly-delimited string appended to
+        the system prompt. Robust to absent keys (returns "").
+        """
+        cfg = self.prompt_config or {}
+        parts: list[str] = []
+
+        rubric = cfg.get("scoring_rubric")
+        if rubric:
+            parts.append("## 评分标准\n" + self._format_scoring_rubric(rubric))
+
+        examples = self.get_few_shot_examples()
+        if examples:
+            parts.append("## 示例\n" + self._format_few_shot_examples(examples))
+
+        guidelines = cfg.get("complexity_guidelines")
+        if guidelines:
+            parts.append("## 复杂度评估指引\n" + self._format_kv_section(guidelines))
+
+        ref_modules = cfg.get("reference_modules")
+        if ref_modules:
+            parts.append("## 参考模块\n" + self._format_reference_modules(ref_modules))
+
+        if not parts:
+            return ""
+        return "\n\n" + "\n\n".join(parts)
+
+    @staticmethod
+    def _format_kv_section(data: Any) -> str:
+        """Format a flat mapping (or list) into '- key: value' lines."""
+        lines: list[str] = []
+        if isinstance(data, dict):
+            for key, value in data.items():
+                lines.append(f"- {key}: {value}")
+        elif isinstance(data, list):
+            for item in data:
+                lines.append(f"- {item}")
+        else:
+            lines.append(str(data))
+        return "\n".join(lines)
+
+    def _format_scoring_rubric(self, rubric: Any) -> str:
+        """Format a nested scoring rubric (dimension -> {score: desc})."""
+        if not isinstance(rubric, dict):
+            return self._format_kv_section(rubric)
+        lines: list[str] = []
+        for dimension, levels in rubric.items():
+            lines.append(f"### {dimension}")
+            if isinstance(levels, dict):
+                for score in sorted(levels.keys(), reverse=True):
+                    lines.append(f"- {score}分: {levels[score]}")
+            else:
+                lines.append(self._format_kv_section(levels))
+        return "\n".join(lines)
+
+    @staticmethod
+    def _format_few_shot_examples(examples: list) -> str:
+        """Format few-shot examples (list of {input, output}) for the prompt."""
+        lines: list[str] = []
+        for i, ex in enumerate(examples, 1):
+            lines.append(f"### 示例 {i}")
+            if isinstance(ex, dict):
+                inp = ex.get("input", "")
+                out = ex.get("output", "")
+                if inp:
+                    lines.append(f"输入:\n{str(inp).strip()}")
+                if out:
+                    lines.append(f"输出:\n{str(out).strip()}")
+                # Render any other keys generically
+                for k, v in ex.items():
+                    if k in ("input", "output"):
+                        continue
+                    lines.append(f"{k}:\n{str(v).strip()}")
+            else:
+                lines.append(str(ex).strip())
+        return "\n".join(lines)
+
+
     def clear_memory(self) -> None:
         """Clear conversation memory."""
         self.memory = []
+        self._collected_papers = []
+
+    def get_collected_papers(self) -> list[dict]:
+        """Return papers discovered during Agent ReAct tool calls.
+        
+        Callers (e.g. nodes.py) can merge these into state.retrieved_papers
+        so that Agent-discovered references persist to the final proposal.
+        """
+        return self._collected_papers
 
     def get_few_shot_examples(self) -> list[dict]:
         """Get few-shot examples from prompt config."""

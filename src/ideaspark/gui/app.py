@@ -59,7 +59,7 @@ _GLOBAL_SELECTABLE_CSS = """
     text-align: center !important;
   }
   .nav-btn-active {
-    border-left: 3px solid #1e40af !important;
+    border-left: 3px solid var(--q-primary) !important;
   }
 </style>
 """
@@ -74,6 +74,19 @@ def setup_app_state() -> AppState:
 
 def create_layout(page_content, current_path="/"):
     """Create the main layout with header and sidebar."""
+    # Register the brand palette from the single source of truth (DesignSystem
+    # tokens) so Quasar's `color=primary/secondary/...` props and the `text-primary`
+    # / `bg-primary` utility classes resolve to the design-system values instead of
+    # scattered hardcoded hex literals.
+    ui.colors(
+        primary=DesignSystem.COLORS["primary"],
+        secondary=DesignSystem.COLORS["secondary"],
+        accent=DesignSystem.COLORS["accent"],
+        positive=DesignSystem.COLORS["success"],
+        negative=DesignSystem.COLORS["error"],
+        warning=DesignSystem.COLORS["warning"],
+        info=DesignSystem.COLORS["info"],
+    )
     # 全局注入可复制样式（每个页面都调用 create_layout，确保在 native 模式下生效）
     ui.add_head_html(_GLOBAL_SELECTABLE_CSS)
     create_header(current_path=current_path)
@@ -110,8 +123,18 @@ def results_page():
     def content():
         from ideaspark.gui.pages.results import ResultsPage
         ResultsPage()
-    
+
     create_layout(content, current_path="/results")
+
+
+@ui.page("/dashboard")
+def dashboard_page():
+    """Dashboard page - Feedback & idea-quality overview."""
+    def content():
+        from ideaspark.gui.pages.dashboard import DashboardPage
+        DashboardPage()
+
+    create_layout(content, current_path="/dashboard")
 
 
 @ui.page("/settings")

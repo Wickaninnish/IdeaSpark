@@ -92,19 +92,34 @@ class InsightValidator:
 
     def _cross_validate(self, insights: SurveyInsights) -> SurveyInsights:
         """
-        Cross-validate across multiple survey sources.
-        
-        If multiple source papers mention the same item (by name/description
-        similarity), boost the confidence score.
+        Annotate items with a grounding status across multiple survey sources.
+
+        M3 FIX: the previous implementation boosted confidence by
+        ``0.1 * num_sources`` for any item whose confidence was already >= 0.6.
+        That REWARDED the LLM's own self-reported confidence and amplified
+        confident hallucinations — high self-confidence is exactly what a
+        hallucinated item looks like.
+
+        True grounding would verify each item's key text (dataset/baseline name,
+        core noun phrase) against the source abstract it was extracted from.
+        The current data structures do not carry that linkage: SurveyInsights
+        only exposes ``source_papers`` (IDs, not text), and the extractor merges
+        all abstracts before extraction, so per-item provenance is lost.
+
+        Given that, we follow the conservative fallback: NEVER inflate confidence
+        from self-confidence. We only RETAIN existing confidence and annotate each
+        item with a ``grounded`` flag and a ``validation_note`` so downstream
+        consumers and reviewers know the item could not be source-grounded.
         """
         num_sources = len(insights.source_papers)
         if num_sources <= 1:
             return insights
 
-        # For items that appear in insights from multiple source papers,
-        # we approximate cross-validation by boosting confidence
-        # A proper implementation would track which paper each item came from
-        boost_factor = min(0.1 * num_sources, 0.3)  # Cap boost at 0.3
+        note = (
+            f"cross-source grounding unavailable: extracted from {num_sources} "
+            f"merged survey abstracts without per-item source linkage; "
+            f"confidence left unchanged (not boosted)."
+        )
 
         for items in [
             insights.pain_points,
@@ -113,11 +128,9 @@ class InsightValidator:
             insights.tech_trends,
         ]:
             for item in items:
-                current_conf = item.get("confidence", 0)
-                # Boost confidence for items with high initial confidence
-                # (more likely to be mentioned by multiple sources)
-                if current_conf >= 0.6:
-                    item["confidence"] = min(current_conf + boost_factor, 1.0)
+                # Mark as not source-grounded; do NOT touch confidence.
+                item["grounded"] = False
+                item["validation_note"] = note
 
         return insights
 

@@ -68,16 +68,20 @@ class ResultsPage:
     def _load_state(self):
         """Load state from checkpoint, final_state.json, or latest experiment directory."""
         self.state = None
-        
+        # The experiment directory the loaded state actually came from. Used so a
+        # follow-up generation can write back into the same folder even when the
+        # user never explicitly picked it (e.g. arriving straight from a run).
+        self.resolved_experiment_dir: Optional[str] = self.selected_experiment_dir or None
+
         # Source 1: Load from checkpoint if checkpoint_id is set
         if self.checkpoint_id:
             try:
-                from ideaspark.pipeline.checkpoint_manager import CheckpointManager
-                checkpoint_mgr = CheckpointManager()
+                from ideaspark.application.history_store import HistoryStore
+                checkpoint_mgr = HistoryStore()
                 self.state = checkpoint_mgr.load(self.checkpoint_id)
             except Exception as e:
                 print(f"Failed to load checkpoint {self.checkpoint_id}: {e}")
-        
+
         # Source 2: Load from selected experiment directory
         if self.state is None and self.selected_experiment_dir:
             try:
@@ -86,9 +90,10 @@ class ResultsPage:
                 if state_file.exists():
                     with open(state_file, 'r', encoding='utf-8') as f:
                         self.state = json.load(f)
+                    self.resolved_experiment_dir = str(exp_path)
             except Exception as e:
                 print(f"Failed to load from experiment dir {self.selected_experiment_dir}: {e}")
-        
+
         # Source 3: Try loading from workflow runner's accumulated state (live data)
         if self.state is None:
             try:
@@ -96,9 +101,13 @@ class ResultsPage:
                 runner = get_workflow_runner()
                 if hasattr(runner, '_accumulated_state') and runner._accumulated_state:
                     self.state = runner._accumulated_state
+                    # The runner records where it just saved the outputs — reuse it.
+                    out_dir = getattr(runner.progress, "output_dir", None)
+                    if out_dir:
+                        self.resolved_experiment_dir = str(out_dir)
             except Exception as e:
                 print(f"Failed to load from workflow runner: {e}")
-        
+
         # Source 4: Try to find and load from latest experiment output directory
         if self.state is None:
             try:
@@ -117,6 +126,7 @@ class ResultsPage:
                         if state_file.exists():
                             with open(state_file, 'r', encoding='utf-8') as f:
                                 self.state = json.load(f)
+                            self.resolved_experiment_dir = str(exp_dir)
                             break
             except Exception as e:
                 print(f"Failed to load from experiment directory: {e}")
@@ -298,72 +308,84 @@ class ResultsPage:
                                             with ui.expansion("关键组件", icon="build").classes("w-full"):
                                                 for comp in key_components:
                                                     ui.label(f"• {comp}").classes("text-sm text-gray-600")
+
+                                # Feedback panel — lets the user rate this idea.
+                                # Positive ratings feed the idea into research memory;
+                                # negative ratings record a failure case.
+                                self._build_feedback_panel(final_idea)
+
+                                # Follow-up content generation — re-enters the graph at
+                                # finalize_idea to produce proposal + experiment plan +
+                                # code scaffold from this validated idea (no re-ideation).
+                                self._build_followup_panel(final_idea)
                         
-                        # Display final_review if exists
-                        final_review = state.get("final_review")
-                        if final_review:
-                            # Handle both dict and object types
-                            if hasattr(final_review, 'to_dict'):
-                                final_review = final_review.to_dict()
-                            elif not isinstance(final_review, dict):
-                                final_review = dict(final_review) if hasattr(final_review, '__dict__') else {}
+                        # Display verification result
+                        verification = state.get("verification_result")
+                        if verification:
+                            if isinstance(verification, dict):
+                                ver = verification
+                            elif hasattr(verification, "to_dict"):
+                                ver = verification.to_dict()
+                            else:
+                                ver = {}
                             
-                            if final_review:
+                            if ver:
                                 with ui.card().classes("w-full border border-blue-200 bg-blue-50 rounded-lg overflow-hidden"):
                                     with ui.card_section().classes("p-4"):
-                                        ui.label("评审结果").classes("font-bold text-blue-700 mb-3")
+                                        ui.label("验证结果").classes("font-bold text-blue-700 mb-3")
                                         
-                                        # Scores row
+                                        # Confidence row
                                         with ui.row().classes("items-center gap-4 mb-3"):
-                                            overall_score = final_review.get("overall_score", 0)
-                                            ui.badge(f"总分: {overall_score:.1f}").props("color=primary")
-                                            
-                                            decision = final_review.get("decision", "pending")
+                                            confidence = ver.get("overall_confidence", 0)
+                                            ui.badge(f"置信度: {confidence:.2f}").props("color=primary")
+
+                                            # M7: real key is `recommended_action`
+                                            # (values: accept / conditional_accept /
+                                            # targeted_refinement / reject / continue_search).
+                                            # Fall back to legacy `final_decision`.
+                                            decision = ver.get("recommended_action") or ver.get("final_decision", "N/A")
                                             if decision == "accept":
                                                 ui.badge("接受").props("color=green")
+                                            elif decision == "conditional_accept":
+                                                ui.badge("有条件接受").props("color=teal")
                                             elif decision == "reject":
                                                 ui.badge("拒绝").props("color=red")
                                             else:
-                                                ui.badge("修改").props("color=orange")
-                                        
-                                        # Individual scores
-                                        with ui.row().classes("gap-4 mb-3"):
-                                            novelty = final_review.get("novelty_score", 0)
-                                            feasibility = final_review.get("feasibility_score", 0)
-                                            impact = final_review.get("impact_score", 0)
-                                            experiment = final_review.get("experiment_score", 0)
-                                            
-                                            ui.label(f"创新性: {novelty:.1f}").classes("text-sm")
-                                            ui.label(f"可行性: {feasibility:.1f}").classes("text-sm")
-                                            ui.label(f"影响力: {impact:.1f}").classes("text-sm")
-                                            ui.label(f"实验性: {experiment:.1f}").classes("text-sm")
-                                        
-                                        # Comments
-                                        comments = final_review.get("comments", "")
-                                        if comments:
-                                            with ui.expansion("评审意见", icon="comment").classes("w-full"):
-                                                ui.label(comments).classes("whitespace-pre-line text-gray-600")
-                                        
-                                        # Strengths
-                                        strengths = final_review.get("strengths", [])
-                                        if strengths:
-                                            with ui.expansion("优点", icon="thumb_up").classes("w-full"):
-                                                for s in strengths:
-                                                    ui.label(f"• {s}").classes("text-sm text-gray-600")
-                                        
-                                        # Weaknesses
-                                        weaknesses = final_review.get("weaknesses", [])
-                                        if weaknesses:
-                                            with ui.expansion("缺点", icon="thumb_down").classes("w-full"):
-                                                for w in weaknesses:
-                                                    ui.label(f"• {w}").classes("text-sm text-gray-600")
-                                        
-                                        # Suggestions
-                                        suggestions = final_review.get("suggestions", [])
-                                        if suggestions:
-                                            with ui.expansion("建议", icon="lightbulb").classes("w-full"):
-                                                for s in suggestions:
-                                                    ui.label(f"• {s}").classes("text-sm text-gray-600")
+                                                ui.badge(str(decision)).props("color=orange")
+
+                                        # M7: real key is `verification_rounds` (was `total_rounds`)
+                                        rounds = (
+                                            ver.get("verification_rounds")
+                                            if ver.get("verification_rounds") is not None
+                                            else ver.get("total_rounds", state.get("verification_round", 0))
+                                        )
+                                        ui.label(f"验证轮次: {rounds}").classes("text-sm text-gray-600 mb-2")
+
+                                        # Claim verdicts summary
+                                        # M7: real key is `verdicts` (was `claim_verdicts`);
+                                        # ClaimVerdict has `claim_id`+`status`+`confidence`,
+                                        # NO `claim_text`/`confidence_score`.
+                                        verdicts = ver.get("verdicts") or ver.get("claim_verdicts", [])
+                                        if verdicts:
+                                            with ui.expansion("断言验证详情", icon="fact_check").classes("w-full"):
+                                                # Map claim_id -> statement for readable labels
+                                                claim_map = {
+                                                    c.get("id"): c.get("statement", "")
+                                                    for c in ver.get("claims", [])
+                                                    if isinstance(c, dict)
+                                                }
+                                                for v in verdicts[:10]:  # Show top 10
+                                                    status = v.get("status", "unknown")
+                                                    score = v.get("confidence", v.get("confidence_score", 0)) or 0
+                                                    # Prefer legacy claim_text, else resolve via claim_id
+                                                    claim_text = (
+                                                        v.get("claim_text")
+                                                        or claim_map.get(v.get("claim_id"), "")
+                                                        or v.get("claim_id", "")
+                                                    )[:80]
+                                                    ui.label(
+                                                        f"[{status}] {claim_text}... (置信度: {score:.2f})"
+                                                    ).classes("text-sm text-gray-600")
                         
                         # Display proposal_markdown (研究提案)
                         proposal_markdown = state.get("proposal_markdown", "")
@@ -394,30 +416,193 @@ class ResultsPage:
                                                 ui.label(proposal_desc[:200] + "..." if len(proposal_desc) > 200 else proposal_desc).classes("text-sm text-gray-600")
                         
                         # Display iteration summary
-                        evaluation_metrics = state.get("evaluation_metrics", {})
-                        decision_reason = state.get("decision_reason", [])
-                        if evaluation_metrics or decision_reason:
+                        iteration_history = state.get("iteration_history", [])
+                        if iteration_history:
                             with ui.card().classes("w-full border border-gray-200 rounded-lg overflow-hidden"):
                                 with ui.card_section().classes("p-4"):
-                                    ui.label("决策摘要").classes("font-bold text-gray-700 mb-3")
-                                    
-                                    if evaluation_metrics:
-                                        with ui.row().classes("gap-4 flex-wrap mb-3"):
-                                            for key, value in evaluation_metrics.items():
-                                                display_key = key.replace("_", " ").title()
-                                                if isinstance(value, float):
-                                                    ui.badge(f"{display_key}: {value:.2f}").props("color=grey outline")
-                                                else:
-                                                    ui.badge(f"{display_key}: {value}").props("color=grey outline")
-                                    
-                                    if decision_reason:
-                                        ui.label("决策原因").classes("font-medium text-gray-600 mt-2 mb-1")
-                                        for reason in decision_reason:
-                                            reason_text = reason if isinstance(reason, str) else str(reason)
-                                            ui.label(f"• {reason_text}").classes("text-sm text-gray-500")
+                                    ui.label("迭代历史").classes("font-bold text-gray-700 mb-3")
+                                    for entry in iteration_history[-5:]:  # Show last 5
+                                        title = entry.get("idea_title", "N/A")
+                                        score = entry.get("score", 0)
+                                        reason = entry.get("reason", "")
+                                        ui.label(f"• [{score:.1f}] {title} - {reason}").classes("text-sm text-gray-600")
                 except Exception as e:
                     ui.label(f"加载失败: {e}").classes("text-red-500 py-4")
     
+    def _build_feedback_panel(self, final_idea: dict):
+        """Build the user feedback panel for the final idea.
+
+        Captures accept/reject + an optional 1-5 star rating and note, then
+        persists via FeedbackStore (which couples positive feedback into
+        research memory and negative feedback into failure cases).
+        """
+        try:
+            from ideaspark.application.feedback_store import FeedbackStore
+        except Exception as e:
+            logger.debug(f"FeedbackStore unavailable: {e}")
+            return
+
+        idea_id = final_idea.get("id", "")
+        idea_title = final_idea.get("title", "")
+        experiment_dir = self.selected_experiment_dir or ""
+        domain = (self.state or {}).get("research_domain", "")
+        painpoint = final_idea.get("painpoint", "")
+
+        store = FeedbackStore()
+        existing = store.get_for(experiment_dir=experiment_dir, idea_id=idea_id)
+        agg = store.stats()
+
+        # Mutable holders for the widgets' values
+        state_holder = {"stars": (existing or {}).get("stars") or 0}
+
+        with ui.card().classes("w-full border border-amber-200 bg-amber-50 rounded-lg overflow-hidden mt-2"):
+            with ui.card_section().classes("p-4"):
+                with ui.row().classes("items-center gap-2 mb-2"):
+                    ui.icon("rate_review").classes("text-amber-700")
+                    ui.label("这个想法怎么样？").classes("font-bold text-amber-800")
+                ui.label(
+                    "您的反馈用于改进系统：满意的想法会进入研究记忆库，不满意的会被记录为应避免的方向。"
+                ).classes("text-sm text-gray-600 mb-3")
+
+                if existing:
+                    prev = "已采纳" if existing.get("accepted") else "已拒绝"
+                    prev_stars = existing.get("stars")
+                    star_txt = f"，评分 {prev_stars}★" if prev_stars else ""
+                    ui.label(f"您之前的反馈：{prev}{star_txt}").classes("text-xs text-gray-500 mb-2")
+
+                # Star rating
+                star_rating = ui.rating(
+                    value=state_holder["stars"],
+                    max=5,
+                    icon="star",
+                ).props("color=amber size=md")
+
+                note_input = ui.input(
+                    label="备注（可选）",
+                    value=(existing or {}).get("note", ""),
+                    placeholder="例如：想法新颖但实验成本过高 / 与某论文重叠",
+                ).classes("w-full mt-2").props("outlined dense")
+
+                def _submit(accepted: bool):
+                    stars_val = int(star_rating.value or 0) or None
+                    record = {
+                        "idea_id": idea_id,
+                        "idea_title": idea_title,
+                        "experiment_dir": experiment_dir,
+                        "accepted": accepted,
+                        "stars": stars_val,
+                        "note": note_input.value or "",
+                        "domain": domain,
+                        "painpoint": painpoint,
+                        "idea": final_idea,
+                    }
+                    try:
+                        store.save(record)
+                        if accepted:
+                            ui.notify("已记录：想法已采纳并加入研究记忆库", type="positive")
+                        else:
+                            ui.notify("已记录：该方向将被标记为应避免", type="info")
+                    except Exception as ex:
+                        ui.notify(f"保存反馈失败: {ex}", type="negative")
+
+                with ui.row().classes("gap-3 mt-3"):
+                    ui.button(
+                        "采纳想法",
+                        icon="thumb_up",
+                        on_click=lambda: _submit(True),
+                    ).props("unelevated color=green")
+                    ui.button(
+                        "不满意",
+                        icon="thumb_down",
+                        on_click=lambda: _submit(False),
+                    ).props("outline color=red")
+
+                # Aggregate stats line
+                if agg.get("total", 0) > 0:
+                    avg = agg.get("avg_stars")
+                    avg_txt = f"，平均评分 {avg}★" if avg else ""
+                    ui.label(
+                        f"累计反馈：{agg['total']} 条（采纳 {agg['accepted']} / 拒绝 {agg['rejected']}）{avg_txt}"
+                    ).classes("text-xs text-gray-400 mt-3")
+
+    def _build_followup_panel(self, final_idea: dict):
+        """Build the follow-up content generation panel.
+
+        Lets the user generate the downstream artifacts (research proposal,
+        experiment plan, code scaffold) for an already-validated idea. Clicking
+        the button seeds an output-only run and redirects to the progress page.
+        """
+        state = self.state or {}
+
+        # Whether downstream content already exists for this run.
+        has_followup = bool(
+            state.get("proposal_markdown")
+            or state.get("experiment_plan")
+            or state.get("code_scaffold")
+        )
+
+        with ui.card().classes("w-full border border-indigo-200 bg-indigo-50 rounded-lg overflow-hidden mt-2"):
+            with ui.card_section().classes("p-4"):
+                with ui.row().classes("items-center gap-2 mb-2"):
+                    ui.icon("auto_awesome").classes("text-indigo-700")
+                    ui.label("生成后续内容").classes("font-bold text-indigo-800")
+                ui.label(
+                    "基于这个已验证的想法，自动生成研究提案、实验方案和代码脚手架，"
+                    "无需重新构思或验证。点击后将跳转到运行进度页查看生成过程。"
+                ).classes("text-sm text-gray-600 mb-3")
+
+                if has_followup:
+                    ui.label(
+                        "提示：当前结果已包含后续内容，重新生成会创建一份新的实验输出。"
+                    ).classes("text-xs text-gray-500 mb-2")
+
+                btn_label = "重新生成完整方案" if has_followup else "生成完整方案"
+                ui.button(
+                    f"{btn_label}（提案 + 实验方案 + 代码脚手架）",
+                    icon="rocket_launch",
+                    on_click=lambda: self._start_followup_generation(final_idea),
+                ).props("unelevated color=indigo-7").classes("text-white")
+
+    def _start_followup_generation(self, final_idea: dict):
+        """Seed an output-only run from the current state and go to the progress page."""
+        from ideaspark.gui.state import get_workflow_runner
+
+        runner = get_workflow_runner()
+        if runner.is_running():
+            ui.notify("已有任务在运行中，请稍后再试", type="warning")
+            return
+
+        state = self.state or {}
+        idea = final_idea or state.get("final_idea") or state.get("current_idea")
+        if not idea:
+            ui.notify("未找到可用于生成后续内容的想法", type="warning")
+            return
+
+        # Carry over everything the output nodes read from state.
+        seed = {
+            "final_idea": idea,
+            "current_idea": idea,
+            "research_domain": state.get("research_domain", ""),
+            "verification_result": state.get("verification_result"),
+            "claim_verdicts": state.get("claim_verdicts", []),
+            "retrieved_papers": state.get("retrieved_papers", []),
+            "code_feasibility": state.get("code_feasibility"),
+            "domain_constraints": state.get("domain_constraints", {}),
+            # Pass the original experiment directory so the follow-up saves
+            # artifacts back into the same folder rather than creating a new one.
+            # Fall back to the directory the state was actually loaded from when
+            # the user never explicitly selected one (e.g. arriving from a run).
+            "_source_experiment_dir": (
+                self.selected_experiment_dir
+                or getattr(self, "resolved_experiment_dir", None)
+                or ""
+            ),
+        }
+        app.storage.user["followup_seed"] = seed
+        app.storage.user["pending_action"] = "generate_followup"
+        ui.notify("准备生成后续内容...", type="positive")
+        ui.navigate.to("/progress")
+
     def _build_experiment_section(self):
         """Build the experiment section."""
         with ui.card().classes("w-full shadow-md border border-gray-200"):
@@ -817,29 +1002,45 @@ class ResultsPage:
                     lines.append(f"- {c}")
                 lines.append("")
 
-        # 评审结果
-        final_review = state.get("final_review")
-        if final_review:
-            if hasattr(final_review, "to_dict"):
-                final_review = final_review.to_dict()
-            elif not isinstance(final_review, dict):
-                final_review = dict(final_review) if hasattr(final_review, "__dict__") else {}
-            lines.append("## 评审结果\n")
-            lines.append(f"- **总分:** {final_review.get('overall_score', 0):.1f}")
-            lines.append(f"- **决策:** {final_review.get('decision', 'N/A')}")
-            lines.append(f"- **创新性:** {final_review.get('novelty_score', 0):.1f}")
-            lines.append(f"- **可行性:** {final_review.get('feasibility_score', 0):.1f}")
-            lines.append(f"- **影响力:** {final_review.get('impact_score', 0):.1f}")
-            lines.append(f"- **实验性:** {final_review.get('experiment_score', 0):.1f}\n")
-            if final_review.get("comments"):
-                lines.append(f"### 评审意见\n{final_review['comments']}\n")
-            for label, key in [("\u4f18\u70b9", "strengths"), ("\u7f3a\u70b9", "weaknesses"), ("\u5efa\u8bae", "suggestions")]:
-                items = final_review.get(key, [])
-                if items:
-                    lines.append(f"### {label}\n")
-                    for s in items:
-                        lines.append(f"- {s}")
-                    lines.append("")
+        # 验证结果
+        verification = state.get("verification_result")
+        if verification:
+            if isinstance(verification, dict):
+                ver = verification
+            elif hasattr(verification, "to_dict"):
+                ver = verification.to_dict()
+            else:
+                ver = {}
+            lines.append("## 验证结果\n")
+            lines.append(f"- **置信度:** {ver.get('overall_confidence', 0):.2f}")
+            # M7: real keys are `recommended_action` / `verification_rounds`
+            decision = ver.get("recommended_action") or ver.get("final_decision", "N/A")
+            lines.append(f"- **决策:** {decision}")
+            rounds = (
+                ver.get("verification_rounds")
+                if ver.get("verification_rounds") is not None
+                else ver.get("total_rounds", state.get("verification_round", 0))
+            )
+            lines.append(f"- **验证轮次:** {rounds}\n")
+            # M7: real key is `verdicts`; ClaimVerdict uses claim_id/status/confidence
+            verdicts = ver.get("verdicts") or ver.get("claim_verdicts", [])
+            if verdicts:
+                claim_map = {
+                    c.get("id"): c.get("statement", "")
+                    for c in ver.get("claims", [])
+                    if isinstance(c, dict)
+                }
+                lines.append("### 断言验证详情\n")
+                for v in verdicts[:10]:
+                    status = v.get("status", "unknown")
+                    score = v.get("confidence", v.get("confidence_score", 0)) or 0
+                    claim = (
+                        v.get("claim_text")
+                        or claim_map.get(v.get("claim_id"), "")
+                        or v.get("claim_id", "")
+                    )[:80]
+                    lines.append(f"- [{status}] {claim}... (置信度: {score:.2f})")
+                lines.append("")
 
         # 研究提案
         proposal_md = state.get("proposal_markdown", "")
@@ -848,20 +1049,16 @@ class ResultsPage:
             lines.append(proposal_md)
             lines.append("")
 
-        # 决策摘要
-        metrics = state.get("evaluation_metrics", {})
-        reasons = state.get("decision_reason", [])
-        if metrics or reasons:
-            lines.append("## 决策摘要\n")
-            if metrics:
-                for k, v in metrics.items():
-                    lines.append(f"- **{k.replace('_', ' ').title()}:** {v}")
-                lines.append("")
-            if reasons:
-                lines.append("### 决策原因\n")
-                for r in reasons:
-                    lines.append(f"- {r}")
-                lines.append("")
+        # 迭代历史
+        iteration_history = state.get("iteration_history", [])
+        if iteration_history:
+            lines.append("## 迭代历史\n")
+            for entry in iteration_history[-5:]:
+                title = entry.get("idea_title", "N/A")
+                score = entry.get("score", 0)
+                reason = entry.get("reason", "")
+                lines.append(f"- [{score:.1f}] {title} - {reason}")
+            lines.append("")
 
         return "\n".join(lines)
 

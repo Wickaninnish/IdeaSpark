@@ -79,7 +79,7 @@ class ArxivClient:
         )
 
         try:
-            client = arxiv.Client()
+            client = arxiv.Client(num_retries=1, delay_seconds=2.0)
             search = arxiv.Search(
                 query=full_query,
                 max_results=limit,

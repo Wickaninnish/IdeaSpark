@@ -1,55 +1,104 @@
 """LangGraph nodes for IdeaSpark workflow."""
 
+import json
 import logging
+import threading
+import time
 from datetime import datetime
-from pathlib import Path
+from functools import wraps
 from typing import Any
 
-from langgraph.errors import NodeInterrupt
 
 from ideaspark.agents.code_checker_agent import CodeCheckerAgent
 from ideaspark.agents.ideation_agent import IdeationAgent
 from ideaspark.agents.planning_agent import PlanningAgent
 from ideaspark.agents.reviewer_agent import ReviewerAgent
+from ideaspark.application.state_codec import restore_idea_proposal
 from ideaspark.config.settings import get_settings
 from ideaspark.graph.state import ResearchState
 from ideaspark.knowledge.painpoint_dict import PainPointDict
-from ideaspark.knowledge.retrieval_evaluator import RetrievalEvaluator
 from ideaspark.knowledge.vectorstore import VectorStore
-from ideaspark.knowledge.web_search import WebSearcher
-from ideaspark.tools.novelty_checker import NoveltyChecker
-from ideaspark.tools.result_parser import ResultParser
 
 
-def _ensure_idea_proposal(idea: Any) -> Any:
-    """Reconstruct IdeaProposal from dict if needed (e.g. after checkpoint reload)."""
-    if idea is None or not isinstance(idea, dict):
-        return idea
-    # Only reconstruct if it looks like a serialized IdeaProposal
-    if "title" not in idea:
-        return idea
-    from ideaspark.models import IdeaProposal, PainPointCategory
-    try:
-        category_val = idea.get("painpoint_category", "model")
-        try:
-            category = PainPointCategory(category_val)
-        except ValueError:
-            category = PainPointCategory.MODEL
-        return IdeaProposal(
-            id=idea.get("id", "unknown"),
-            title=idea.get("title", ""),
-            painpoint=idea.get("painpoint", ""),
-            painpoint_category=category,
-            transferred_method=idea.get("transferred_method", ""),
-            source_domain=idea.get("source_domain", ""),
-            hypothesis=idea.get("hypothesis", ""),
-            expected_gain=idea.get("expected_gain", ""),
-            key_components=idea.get("key_components", []),
-        )
-    except Exception:
-        return idea
+# Alias for backward compatibility within this module
+_ensure_idea_proposal = restore_idea_proposal
 
 logger = logging.getLogger(__name__)
+
+
+# ============================================================
+# P0: Timing & Observability — node-level elapsed_ms tracing
+# ============================================================
+
+def _append_timing_trace(event: dict) -> None:
+    """Append a timing event to timing_trace.jsonl in the experiments dir.
+
+    P2-10: 执行在后台线程中，不阻塞节点返回。
+    """
+    settings = get_settings()
+    if not settings.timing_trace_enabled:
+        return
+
+    def _write():
+        try:
+            trace_dir = settings.experiments_dir
+            trace_dir.mkdir(parents=True, exist_ok=True)
+            trace_path = trace_dir / "timing_trace.jsonl"
+            with open(trace_path, "a", encoding="utf-8") as f:
+                f.write(json.dumps(event, ensure_ascii=False, default=str) + "\n")
+        except Exception as e:
+            logger.debug(f"Failed to write timing trace: {e}")
+
+    threading.Thread(target=_write, daemon=True).start()
+
+
+def _timed_node(func):
+    """Decorator that wraps a LangGraph node to emit start/end/elapsed_ms logs and timing_trace."""
+    @wraps(func)
+    def wrapper(state: ResearchState) -> dict[str, Any]:
+        settings = get_settings()
+        node_name = func.__name__
+        start_ts = time.perf_counter()
+        start_iso = datetime.now().isoformat()
+        logger.info(f"[TIMING] {node_name} start at {start_iso}")
+
+        try:
+            result = func(state)
+            elapsed_ms = round((time.perf_counter() - start_ts) * 1000, 1)
+            end_iso = datetime.now().isoformat()
+            logger.info(f"[TIMING] {node_name} end at {end_iso}, elapsed={elapsed_ms}ms")
+
+            if settings.timing_trace_enabled:
+                _append_timing_trace({
+                    "node": node_name,
+                    "start": start_iso,
+                    "end": end_iso,
+                    "elapsed_ms": elapsed_ms,
+                    "status": "ok",
+                })
+
+            # Inject elapsed_ms into logs if result has logs
+            if isinstance(result, dict) and "logs" in result:
+                result["logs"] = [
+                    f"[TIMING] {node_name}: {elapsed_ms}ms"
+                ] + result["logs"]
+            return result
+        except Exception as e:
+            elapsed_ms = round((time.perf_counter() - start_ts) * 1000, 1)
+            end_iso = datetime.now().isoformat()
+            logger.error(f"[TIMING] {node_name} FAILED after {elapsed_ms}ms: {e}")
+            if settings.timing_trace_enabled:
+                _append_timing_trace({
+                    "node": node_name,
+                    "start": start_iso,
+                    "end": end_iso,
+                    "elapsed_ms": elapsed_ms,
+                    "status": "error",
+                    "error": str(e),
+                })
+            raise
+
+    return wrapper
 
 
 # Global instances (initialized lazily)
@@ -57,10 +106,8 @@ _painpoint_dict: PainPointDict | None = None
 _vector_store: VectorStore | None = None
 _ideation_agent: IdeationAgent | None = None
 _reviewer_agent: ReviewerAgent | None = None
-_code_checker_agent: CodeCheckerAgent | None = None
-_novelty_checker: NoveltyChecker | None = None
 _planning_agent: PlanningAgent | None = None
-_result_parser: ResultParser | None = None
+_code_checker_agent: CodeCheckerAgent | None = None
 
 
 def get_painpoint_dict() -> PainPointDict:
@@ -97,20 +144,6 @@ def get_reviewer_agent() -> ReviewerAgent:
     return _reviewer_agent
 
 
-def get_code_checker_agent() -> CodeCheckerAgent:
-    global _code_checker_agent
-    if _code_checker_agent is None:
-        _code_checker_agent = CodeCheckerAgent()
-    return _code_checker_agent
-
-
-def get_novelty_checker() -> NoveltyChecker:
-    global _novelty_checker
-    if _novelty_checker is None:
-        _novelty_checker = NoveltyChecker()
-    return _novelty_checker
-
-
 def get_planning_agent() -> PlanningAgent:
     global _planning_agent
     if _planning_agent is None:
@@ -118,13 +151,14 @@ def get_planning_agent() -> PlanningAgent:
     return _planning_agent
 
 
-def get_result_parser() -> ResultParser:
-    global _result_parser
-    if _result_parser is None:
-        _result_parser = ResultParser()
-    return _result_parser
+def get_code_checker_agent() -> CodeCheckerAgent:
+    global _code_checker_agent
+    if _code_checker_agent is None:
+        _code_checker_agent = CodeCheckerAgent()
+    return _code_checker_agent
 
 
+@_timed_node
 def select_painpoint(state: ResearchState) -> dict[str, Any]:
     """选择研究痛点 - 基于语义相似度匹配"""
     try:
@@ -178,15 +212,11 @@ def select_painpoint(state: ResearchState) -> dict[str, Any]:
             model = get_embedding_model()
             domain_emb = model.encode(research_domain, normalize_embeddings=True)
 
-            scores = []
-            for pp in available:
-                pp_text = f"{pp.description} {' '.join(pp.keywords)}"
-                pp_emb = model.encode(pp_text, normalize_embeddings=True)
-                # 余弦相似度（已归一化，直接点积）
-                sim = float(np.dot(domain_emb, pp_emb))
-                # 综合分数 = 相似度 × 严重程度权重
-                combined = max(0.01, sim) * pp.severity
-                scores.append(combined)
+            # P0-3: 批量编码所有痛点文本，替代逐条 encode
+            pp_texts = [f"{pp.description} {' '.join(pp.keywords)}" for pp in available]
+            pp_embs = model.encode(pp_texts, normalize_embeddings=True, batch_size=64)
+            scores = [max(0.01, float(np.dot(domain_emb, e))) * pp.severity
+                      for e, pp in zip(pp_embs, available)]
 
             # 取 Top-3 后加权随机选择
             n_top = min(3, len(available))
@@ -214,9 +244,42 @@ def select_painpoint(state: ResearchState) -> dict[str, Any]:
         # 更新已尝试列表
         tried = list(tried_ids) + [selected.id]
 
+        # M6: 从学科配置填充 domain_constraints，供 plan_experiment 使用
+        domain_constraints: dict[str, Any] = {}
+        try:
+            from ideaspark.config.disciplines import get_discipline
+            discipline = get_discipline(painpoint_dict.discipline_id)
+            if discipline.domain_constraints:
+                domain_constraints["领域约束"] = discipline.domain_constraints
+            if discipline.evaluation_focus:
+                domain_constraints["评估重点"] = discipline.evaluation_focus
+        except Exception as e:
+            logger.warning(f"加载 domain_constraints 失败: {e}")
+
+        # Increment iteration counter on each new painpoint selection
+        current_iteration = state.get("iteration", 0) + 1
+
+        # P0-2: 重置验证子域（每个新痛点/新想法独立计数）
+        settings = get_settings()
+
         return {
             "painpoint": selected,
             "painpoints_tried": tried,
+            "iteration": current_iteration,
+            "domain_constraints": domain_constraints,
+            # —— 重置检索预算（每个新痛点独立的构思阶段预算）——
+            "search_budget": settings.ideation_search_budget,
+            # —— 重置验证子域（每个新痛点/新想法独立计数）——
+            "verification_round": 0,
+            "verification_search_budget": settings.verification_search_budget,
+            "verification_history": [],
+            "claims": [],
+            "claim_verdicts": [],
+            "verification_result": None,
+            "verification_decision_action": "",
+            "screening_result": None,
+            "fast_verify_result": None,
+            "audit_result": None,
             "logs": [log_msg],
         }
     except Exception as e:
@@ -228,19 +291,18 @@ def select_painpoint(state: ResearchState) -> dict[str, Any]:
         }
 
 
+
+@_timed_node
 def retrieve_papers(state: ResearchState) -> dict[str, Any]:
-    """
-    Dynamic retrieval: Layer-aware paper retrieval with search budget management.
-    
-    Enhanced for Four-Layer Knowledge Architecture:
-    - Step 1: Check Research Memory (Layer 1) - fast, free
-    - Step 2: If memory insufficient, query academic sources (Layer 2)
-    - Step 3: Manage search budget to avoid excessive API calls
-    - Agents will supplement with their own searches during reasoning
+    """Dynamic retrieval: delegates to RetrievalFacade (D1 — sole retrieval entry).
+
+    Reads: painpoint, research_domain, retrieve_top_k, search_budget
+    Writes: retrieved_papers, retrieval_action, retrieval_scores, search_budget, search_strategy
+    On degradation: guarantees retrieved_papers=[], retrieval_action="SKIPPED"
     """
     try:
-        logger.info("Retrieving papers (dynamic scheduling mode)...")
-        
+        logger.info("Retrieving papers (via RetrievalFacade)...")
+
         painpoint = state.get("painpoint")
         if not painpoint:
             return {
@@ -249,110 +311,38 @@ def retrieve_papers(state: ResearchState) -> dict[str, Any]:
                 "retrieval_scores": [],
                 "logs": ["No painpoint selected"],
             }
-        
-        vector_store = get_vector_store()
+
         settings = get_settings()
         research_domain = state.get("research_domain", "")
-        top_k = settings.retrieve_top_k
+        top_k = state.get("retrieve_top_k") or settings.retrieve_top_k
         search_budget = state.get("search_budget", 20)
-        
-        # Build primary query
+
         query = f"{painpoint.description} {research_domain}".strip()
-        
-        papers = []
-        budget_used = 0
-        
-        # --- Step 1: Layer 1 - Research Memory (always free, always available) ---
-        try:
-            memory_results = vector_store.retrieve_memory(query, top_k=top_k)
-            if memory_results:
-                logger.info(f"Layer 1 (Memory): Found {len(memory_results)} relevant entries")
-                # Convert memory results to paper-like format for downstream compatibility
-                for mr in memory_results:
-                    if mr.get("similarity", 0) >= settings.retriever_confidence_threshold:
-                        papers.append({
-                            "paper_id": mr.get("entry_id", ""),
-                            "document": mr.get("document", ""),
-                            "metadata": mr.get("metadata", {}),
-                            "similarity": mr.get("similarity", 0),
-                            "source": "research_memory",
-                        })
-        except Exception as e:
-            logger.debug(f"Layer 1 (Memory) retrieval failed: {e}")
-        
-        # --- Step 2: Layer 2 - Local vector cache (free, fast) ---
-        local_results = vector_store.retrieve(query, top_k=top_k)
-        if local_results:
-            seen_ids = {p.get("paper_id", "") for p in papers}
-            for lr in local_results:
-                pid = lr.get("paper_id", "")
-                if pid and pid not in seen_ids:
-                    seen_ids.add(pid)
-                    papers.append(lr)
-        
-        # --- Step 3: Layer 2 - Online academic search (uses budget) ---
-        # Only search online if local results insufficient
-        if len(papers) < top_k and search_budget > 0:
-            def _online_search(q: str):
-                """Quick online search fallback when vector store is empty."""
-                from ideaspark.tools.semantic_scholar import SemanticScholarClient
-                try:
-                    client = SemanticScholarClient()
-                    found = client.search_papers(
-                        query=q,
-                        limit=min(top_k * 2, 20),
-                        year=f"{settings.paper_year_start}-{settings.paper_year_end}",
-                    )
-                    client.close()
-                    return found
-                except Exception as e:
-                    logger.warning(f"Online paper search failed: {e}")
-                    return []
-            
-            online_papers = _online_search(query)
-            if online_papers:
-                vector_store.cache_search_results(online_papers)
-                fresh_results = vector_store.retrieve(query, top_k=top_k)
-                seen_ids = {p.get("paper_id", "") for p in papers}
-                for fr in fresh_results:
-                    pid = fr.get("paper_id", "")
-                    if pid and pid not in seen_ids:
-                        seen_ids.add(pid)
-                        papers.append(fr)
-            budget_used += 1
-        
-        # --- Step 4: Keyword expansion (if still insufficient) ---
-        if painpoint.keywords and len(papers) < top_k:
-            keyword_query = " ".join(painpoint.keywords[:5])
-            if research_domain:
-                keyword_query = f"{research_domain} {keyword_query}"
-            extra_papers = vector_store.retrieve(keyword_query, top_k=max(3, top_k // 2))
-            
-            seen_ids = {p.get("paper_id", p.get("metadata", {}).get("title", "")) for p in papers}
-            for p in extra_papers:
-                pid = p.get("paper_id", p.get("metadata", {}).get("title", ""))
-                if pid not in seen_ids:
-                    seen_ids.add(pid)
-                    papers.append(p)
-        
-        # Determine strategy for downstream agents
-        strategy = "memory_first" if len(papers) >= top_k else "academic_heavy"
-        
-        log_msg = (
-            f"[{datetime.now().isoformat()}] Retrieved {len(papers)} papers "
-            f"(strategy={strategy}, budget_used={budget_used}, remaining={search_budget - budget_used})"
+        keywords = painpoint.keywords if hasattr(painpoint, "keywords") else []
+
+        from ideaspark.retrieval.facade import RetrievalFacade
+        facade = RetrievalFacade()
+        result = facade.retrieve_for_ideation(
+            query=query,
+            top_k=top_k,
+            use_funnel=settings.funnel_enabled,
+            research_domain=research_domain,
+            search_budget=search_budget,
+            keywords=keywords,
         )
-        logger.info(log_msg)
-        
+
         return {
-            "retrieved_papers": papers,
-            "retrieval_action": "CORRECT",
+            "retrieved_papers": result["papers"],
+            "retrieval_action": "CORRECT" if result["papers"] else "SKIPPED",
             "retrieval_scores": [],
-            "search_budget": search_budget - budget_used,
-            "search_strategy": strategy,
-            "logs": [log_msg],
+            "search_budget": result["budget_remaining"],
+            "search_strategy": result["strategy"],
+            "logs": [
+                f"[{datetime.now().isoformat()}] Retrieved {len(result['papers'])} papers "
+                f"(strategy={result['strategy']}, budget_remaining={result['budget_remaining']})"
+            ],
         }
-    
+
     except Exception as e:
         logger.error(f"节点 [retrieve_papers] 执行失败: {e}", exc_info=True)
         error_msg = f"[{datetime.now().isoformat()}] [retrieve_papers] 执行错误: {str(e)}"
@@ -365,6 +355,7 @@ def retrieve_papers(state: ResearchState) -> dict[str, Any]:
         }
 
 
+@_timed_node
 def generate_idea(state: ResearchState) -> dict[str, Any]:
     """
     Generate multiple candidate research ideas and rank them.
@@ -430,9 +421,9 @@ def generate_idea(state: ResearchState) -> dict[str, Any]:
                 content="明白，我会避免这些已尝试的方向，探索全新的技术迁移思路。"
             ))
         
-        # --- Task 1: Multi-candidate generation ---
-        candidate_count = 3
-        candidates = ideation_agent.generate_multiple_ideas(
+        # --- Task 1: Multi-candidate generation (batch mode) ---
+        candidate_count = get_settings().candidate_count
+        candidates = ideation_agent.generate_ideas_batch(
             painpoint=painpoint,
             domain_papers=papers,
             count=candidate_count,
@@ -444,12 +435,12 @@ def generate_idea(state: ResearchState) -> dict[str, Any]:
                 "logs": [f"[{datetime.now().isoformat()}] Error: No candidates generated"],
             }
         
-        # --- Task 1: Quick ranking via batch review ---
+        # --- Task 1: Quick ranking via batch review (single LLM call) ---
         reviewer_agent = get_reviewer_agent()
         if research_domain:
             reviewer_agent.update_research_domain(research_domain)
         
-        reviews = reviewer_agent.review_batch(candidates)
+        reviews = reviewer_agent.review_batch_once(candidates)
         
         # Select the best candidate
         best_idea, best_review = reviewer_agent.get_best_idea(candidates, reviews)
@@ -466,22 +457,24 @@ def generate_idea(state: ResearchState) -> dict[str, Any]:
             f"best: {best_idea.title} (score={best_review.overall_score:.2f})"
         )
         logger.info(log_msg)
-        
-        # --- Auto-ingest: Store generated idea to research memory ---
-        try:
-            settings = get_settings()
-            if settings.memory_auto_ingest:
-                vs = get_vector_store()
-                vs.add_idea(best_idea)
-        except Exception as e:
-            logger.debug(f"Memory auto-ingest (idea) failed: {e}")
+
+        # NOTE: Ideas are NO LONGER auto-ingested into research memory here.
+        # Blindly ingesting every generated idea created an echo chamber — the
+        # system grew more confident about its own unvetted output. Ideas now
+        # enter memory only on positive user feedback (see FeedbackStore), so
+        # memory reflects vetted ideas. Negative feedback records a failure case.
+
+        # P0-1: 合并 Agent ReAct 搜到的论文到 retrieved_papers
+        collected = ideation_agent.get_collected_papers()
+        reviewer_collected = reviewer_agent.get_collected_papers()
+        all_collected = collected + reviewer_collected
         
         return {
             "current_idea": best_idea,
             "idea_proposals": [best_idea],
             "candidate_ideas": candidate_data,
             "candidate_reviews": candidate_review_data,
-            "refine_count": 0,  # Reset refine counter for new idea
+            "retrieved_papers": list(state.get("retrieved_papers", [])) + all_collected,
             "logs": [log_msg],
         }
     except Exception as e:
@@ -493,351 +486,21 @@ def generate_idea(state: ResearchState) -> dict[str, Any]:
         }
 
 
-def check_novelty(state: ResearchState) -> dict[str, Any]:
-    """
-    Check novelty of the current idea.
-    
-    Also collects all papers fetched from external APIs during the novelty check
-    and merges them into retrieved_papers for reference display.
-    """
-    try:
-        logger.info("Checking idea novelty...")
-        
-        idea = state.get("current_idea")
-        if not idea:
-            return {
-                "novelty_result": None,
-                "logs": ["Error: No idea to check novelty"],
-            }
-        
-        novelty_checker = get_novelty_checker()
-        result = novelty_checker.check_novelty(idea)
-        
-        # Extract all fetched papers from novelty check and merge into retrieved_papers
-        all_fetched_papers = result.pop("all_fetched_papers", [])
-        existing_papers = state.get("retrieved_papers", [])
-        
-        # Deduplicate by paper_id or title
-        seen_ids = set()
-        for p in existing_papers:
-            if isinstance(p, dict):
-                pid = p.get("paper_id") or p.get("metadata", {}).get("paper_id") or p.get("title", "")
-                seen_ids.add(pid)
-        
-        new_papers = []
-        for p in all_fetched_papers:
-            pid = p.get("paper_id") or p.get("title", "")
-            if pid and pid not in seen_ids:
-                seen_ids.add(pid)
-                new_papers.append(p)
-        
-        merged_papers = existing_papers + new_papers
-        
-        # --- Auto-ingest: Cache novelty check papers as research memory ---
-        try:
-            settings = get_settings()
-            if settings.memory_auto_ingest and all_fetched_papers:
-                vs = get_vector_store()
-                # Convert dicts to Paper objects for caching
-                from ideaspark.models import Paper
-                cache_papers = []
-                for p in all_fetched_papers:
-                    if isinstance(p, dict) and p.get("title"):
-                        try:
-                            cache_papers.append(Paper(
-                                paper_id=p.get("paper_id", p.get("title", "")[:50]),
-                                title=p.get("title", ""),
-                                authors=p.get("authors", []),
-                                abstract=p.get("abstract", ""),
-                                venue=p.get("venue", ""),
-                                year=p.get("year", 0),
-                                citation_count=p.get("citation_count", 0),
-                                url=p.get("url", ""),
-                            ))
-                        except Exception:
-                            pass
-                if cache_papers:
-                    vs.cache_search_results(cache_papers)
-        except Exception as e:
-            logger.debug(f"Memory auto-ingest (novelty papers) failed: {e}")
-        
-        log_msg = f"[{datetime.now().isoformat()}] Novelty check: score={result['novelty_score']:.2f}, novel={result['is_novel']}, fetched {len(new_papers)} new reference papers"
-        logger.info(log_msg)
-        
-        return {
-            "novelty_result": result,
-            "retrieved_papers": merged_papers,
-            "logs": [log_msg],
-        }
-    except Exception as e:
-        logger.error(f"节点 [check_novelty] 执行失败: {e}", exc_info=True)
-        error_msg = f"[{datetime.now().isoformat()}] [check_novelty] 执行错误: {str(e)}"
-        return {
-            "logs": [error_msg],
-            "error_message": str(e),
-        }
+# ============================================================
+# New nodes for extended pipeline
+# ============================================================
 
 
-def review_idea(state: ResearchState) -> dict[str, Any]:
-    """
-    Review the current idea using the Reviewer Agent.
-    """
-    try:
-        logger.info("Reviewing idea...")
-        
-        idea = state.get("current_idea")
-        novelty_result = state.get("novelty_result", {})
-        
-        if not idea:
-            return {
-                "review_result": None,
-                "logs": ["Error: No idea to review"],
-            }
-        
-        reviewer_agent = get_reviewer_agent()
-        
-        # 动态更新研究方向，确保 agent 使用正确的研究方向
-        research_domain = state.get("research_domain", "")
-        if research_domain:
-            reviewer_agent.update_research_domain(research_domain)
-        
-        # Use similar papers from novelty check as related work
-        related_work = novelty_result.get("local_similar_papers", [])
-        
-        result = reviewer_agent.run({
-            "idea": idea,
-            "related_work": related_work,
-        })
-        
-        review = result["review"]
-        
-        log_msg = (
-            f"[{datetime.now().isoformat()}] Review complete: "
-            f"score={review.overall_score:.2f}, decision={review.decision.value}"
-        )
-        logger.info(log_msg)
-        
-        # --- Auto-ingest: Store review result to research memory ---
-        try:
-            settings = get_settings()
-            if settings.memory_auto_ingest and idea:
-                vs = get_vector_store()
-                vs.add_review(review, idea)
-        except Exception as e:
-            logger.debug(f"Memory auto-ingest (review) failed: {e}")
-        
-        return {
-            "review_result": review,
-            "logs": [log_msg],
-        }
-    except Exception as e:
-        logger.error(f"节点 [review_idea] 执行失败: {e}", exc_info=True)
-        error_msg = f"[{datetime.now().isoformat()}] [review_idea] 执行错误: {str(e)}"
-        return {
-            "logs": [error_msg],
-            "error_message": str(e),
-        }
-
-
-def check_code_feasibility(state: ResearchState) -> dict[str, Any]:
-    """
-    Check code feasibility using the Code Checker Agent.
-    """
-    try:
-        logger.info("Checking code feasibility...")
-        
-        idea = state.get("current_idea")
-        if not idea:
-            return {
-                "code_feasibility": None,
-                "logs": ["Error: No idea to check feasibility"],
-            }
-        
-        code_checker = get_code_checker_agent()
-        
-        # 动态更新研究方向，确保 agent 使用正确的研究方向
-        research_domain = state.get("research_domain", "")
-        if research_domain:
-            code_checker.update_research_domain(research_domain)
-        
-        result = code_checker.run({"idea": idea})
-        feasibility = result["feasibility"]
-        
-        log_msg = (
-            f"[{datetime.now().isoformat()}] Feasibility check: "
-            f"feasible={feasibility.is_feasible}, complexity={feasibility.estimated_complexity}"
-        )
-        logger.info(log_msg)
-        
-        return {
-            "code_feasibility": feasibility,
-            "logs": [log_msg],
-        }
-    except Exception as e:
-        logger.error(f"节点 [check_code_feasibility] 执行失败: {e}", exc_info=True)
-        error_msg = f"[{datetime.now().isoformat()}] [check_code_feasibility] 执行错误: {str(e)}"
-        return {
-            "logs": [error_msg],
-            "error_message": str(e),
-        }
-
-
-def decide_next_action(state: ResearchState) -> dict[str, Any]:
-    """
-    智能决策系统：基于多维度评估结果自动决策是否继续迭代
-    
-    Enhanced with:
-    - Iteration history tracking (Task 7)
-    - Score trend analysis: auto-switch painpoint if 3 consecutive drops
-    """
-    try:
-        logger.info("智能决策系统：评估当前想法...")
-        
-        iteration = state.get("iteration", 0) + 1
-        max_iterations = state.get("max_iterations", 10)
-        score_threshold = state.get("score_threshold", 4.0)
-        
-        review = state.get("review_result")
-        feasibility = state.get("code_feasibility")
-        novelty_result = state.get("novelty_result")
-        idea = state.get("current_idea")
-        
-        # 多维度评估
-        evaluation_metrics = {}
-        
-        if review:
-            evaluation_metrics["review_score"] = review.overall_score
-            evaluation_metrics["review_decision"] = review.decision.value
-        if feasibility:
-            evaluation_metrics["feasibility"] = feasibility.is_feasible
-            evaluation_metrics["complexity"] = feasibility.estimated_complexity
-        if novelty_result:
-            evaluation_metrics["novelty_score"] = novelty_result.get("novelty_score", 0)
-            evaluation_metrics["is_novel"] = novelty_result.get("is_novel", False)
-        
-        # 智能决策逻辑
-        should_accept = False
-        decision_reason = []
-        
-        if review and feasibility and novelty_result:
-            review_pass = review.overall_score >= score_threshold
-            feasibility_pass = feasibility.is_feasible
-            novelty_pass = novelty_result.get("is_novel", False)
-            
-            if review_pass and feasibility_pass and novelty_pass:
-                should_accept = True
-                decision_reason.append("学术评审通过")
-                decision_reason.append("代码可行性高")
-                decision_reason.append("想法具有新颖性")
-            elif review_pass and feasibility_pass:
-                should_accept = True
-                decision_reason.append("学术评审通过")
-                decision_reason.append("代码可行性高")
-                decision_reason.append("新颖性一般，但整体可接受")
-            elif review_pass and novelty_pass:
-                should_accept = True
-                decision_reason.append("学术评审通过")
-                decision_reason.append("想法具有新颖性")
-                decision_reason.append("可行性一般，但可尝试")
-            else:
-                decision_reason.append("评估未达到通过标准")
-        
-        # --- Task 7: Record iteration history ---
-        iteration_history = list(state.get("iteration_history", []))
-        current_score = review.overall_score if review else 0
-        painpoint = state.get("painpoint")
-        history_entry = {
-            "idea_title": idea.title if idea else "unknown",
-            "score": round(current_score, 2),
-            "reason": ", ".join(decision_reason) if decision_reason else "N/A",
-            "painpoint_id": painpoint.id if painpoint else "unknown",
-            "iteration": iteration,
-        }
-        iteration_history.append(history_entry)
-        
-        # --- Task 7: Trend analysis - auto-switch painpoint on 3 consecutive drops ---
-        force_switch_painpoint = False
-        if len(iteration_history) >= 3:
-            recent_scores = [h.get("score", 0) for h in iteration_history[-3:]]
-            if all(recent_scores[i] > recent_scores[i+1] for i in range(len(recent_scores)-1)):
-                force_switch_painpoint = True
-                decision_reason.append("连续3次评分下降，建议切换痛点")
-        
-        # --- Auto-ingest: Record failure case when idea is not accepted ---
-        if not should_accept and idea:
-            try:
-                settings = get_settings()
-                if settings.memory_auto_ingest:
-                    vs = get_vector_store()
-                    reason_text = ", ".join(decision_reason) if decision_reason else "未达到通过标准"
-                    vs.add_failure_case(
-                        idea_id=idea.id if hasattr(idea, "id") else "unknown",
-                        idea_title=idea.title if hasattr(idea, "title") else "unknown",
-                        reason=reason_text,
-                    )
-            except Exception as e:
-                logger.debug(f"Memory auto-ingest (failure case) failed: {e}")
-        
-        # 检查是否超过最大迭代次数
-        force_stop = iteration >= max_iterations
-        if force_stop:
-            decision_reason.append("达到最大迭代次数")
-        
-        if should_accept or force_stop:
-            log_msg = f"[{datetime.now().isoformat()}] 停止迭代: 接受={should_accept}, 强制停止={force_stop}, 原因: {', '.join(decision_reason)}"
-            
-            final_update = {
-                "should_continue": False,
-                "final_idea": idea,
-                "final_review": review,
-                "final_feasibility": feasibility,
-                "final_novelty_result": novelty_result,
-                "evaluation_metrics": evaluation_metrics,
-                "decision_reason": decision_reason,
-                "iteration": iteration,
-                "iteration_history": iteration_history,
-                "logs": [log_msg],
-            }
-        else:
-            log_msg = f"[{datetime.now().isoformat()}] 继续迭代: 迭代次数={iteration}, 评估结果={evaluation_metrics}, 趋势切换={force_switch_painpoint}"
-            final_update = {
-                "should_continue": True,
-                "evaluation_metrics": evaluation_metrics,
-                "decision_reason": decision_reason,
-                "iteration": iteration,
-                "iteration_history": iteration_history,
-                "logs": [log_msg],
-            }
-            # Task 7: If score trend declining, mark current painpoint as "tried" to force switch
-            if force_switch_painpoint and painpoint:
-                current_tried = list(state.get("painpoints_tried", []))
-                if painpoint.id not in current_tried:
-                    final_update["painpoints_tried"] = [painpoint.id]
-                    logger.info(f"[Task7] 连续评分下降，强制切换痛点，标记 {painpoint.id} 为已尝试")
-        
-        logger.info(log_msg)
-        return final_update
-    except Exception as e:
-        logger.error(f"节点 [decide_next_action] 执行失败: {e}", exc_info=True)
-        error_msg = f"[{datetime.now().isoformat()}] [decide_next_action] 执行错误: {str(e)}"
-        return {
-            "logs": [error_msg],
-            "error_message": str(e),
-        }
-
-
+@_timed_node
 def generate_proposal(state: ResearchState) -> dict[str, Any]:
-    """
-    Generate research proposal document.
-    """
+    """Generate research proposal document."""
     try:
         from ideaspark.output.proposal_gen import ProposalGenerator
         
         logger.info("Generating research proposal...")
         
         idea = state.get("final_idea")
-        review = state.get("final_review")
-        feasibility = state.get("final_feasibility")
+        verification_result = state.get("verification_result")
         papers = state.get("retrieved_papers", [])
         
         if not idea:
@@ -847,11 +510,17 @@ def generate_proposal(state: ResearchState) -> dict[str, Any]:
             }
         
         generator = ProposalGenerator()
+        claim_verdicts = state.get("claim_verdicts", [])
+        # H4: 复用 plan_experiment 存入的真实可行性评估
+        from ideaspark.application.state_codec import restore_code_feasibility
+        feasibility = restore_code_feasibility(state.get("code_feasibility"))
         proposal = generator.generate(
             idea=idea,
-            review=review,
+            review=None,
             feasibility=feasibility,
             retrieved_papers=papers,
+            verification_result=verification_result,
+            claim_verdicts=claim_verdicts,
         )
         
         log_msg = f"[{datetime.now().isoformat()}] Generated proposal: {len(proposal)} chars"
@@ -870,131 +539,69 @@ def generate_proposal(state: ResearchState) -> dict[str, Any]:
         }
 
 
-def refine_idea(state: ResearchState) -> dict[str, Any]:
-    """
-    Refine the current idea based on review feedback (Task 2).
-    
-    Called when ReviewerAgent decision is 'Revise' and refine_count < 2.
-    Passes weaknesses and suggestions back to IdeationAgent for targeted improvement.
-    """
-    try:
-        logger.info("Refining idea based on review feedback...")
-        
-        idea = state.get("current_idea")
-        review = state.get("review_result")
-        papers = state.get("retrieved_papers", [])
-        refine_count = state.get("refine_count", 0)
-        
-        if not idea or not review:
-            return {
-                "error_message": "No idea or review available for refinement",
-                "logs": [f"[{datetime.now().isoformat()}] Error: Missing idea/review for refine"],
-            }
-        
-        ideation_agent = get_ideation_agent()
-        
-        # Dynamic domain update
-        research_domain = state.get("research_domain", "")
-        if research_domain:
-            ideation_agent.update_research_domain(research_domain)
-        
-        # Build review feedback dict
-        review_feedback = {
-            "weaknesses": review.weaknesses,
-            "suggestions": review.suggestions,
-            "comments": review.comments,
-            "scores": {
-                "overall": f"{review.overall_score:.2f}",
-                "novelty": review.novelty_score,
-                "feasibility": review.feasibility_score,
-                "impact": review.impact_score,
-            },
-        }
-        
-        result = ideation_agent.refine(
-            idea=idea,
-            review_feedback=review_feedback,
-            domain_papers=papers,
-        )
-        
-        refined_idea = result["idea"]
-        new_refine_count = refine_count + 1
-        
-        log_msg = (
-            f"[{datetime.now().isoformat()}] Refined idea (refine #{new_refine_count}): "
-            f"{refined_idea.title}"
-        )
-        logger.info(log_msg)
-        
-        return {
-            "current_idea": refined_idea,
-            "idea_proposals": [refined_idea],
-            "refine_count": new_refine_count,
-            "logs": [log_msg],
-        }
-    except Exception as e:
-        logger.error(f"节点 [refine_idea] 执行失败: {e}", exc_info=True)
-        error_msg = f"[{datetime.now().isoformat()}] [refine_idea] 执行错误: {str(e)}"
-        return {
-            "logs": [error_msg],
-            "error_message": str(e),
-        }
-
-
-
-
-
 # ============================================================
 # New nodes for extended pipeline
 # ============================================================
 
 
+@_timed_node
 def finalize_idea(state: ResearchState) -> dict[str, Any]:
     """
     Confirm the final idea after iteration loop completes.
     
-    Sets final_idea if not already set by decide_next_action.
+    Sets final_idea if not already set by verification_decision.
     """
     try:
         logger.info("Finalizing idea...")
-        
+
+        # H2b: 降级安全 — 可能经由 "give_up" 路由到达此处（未完成验证）。
+        # 回退到 current_idea，并用 restore 助手保证类型安全。
         idea = state.get("final_idea") or state.get("current_idea")
-        review = state.get("final_review") or state.get("review_result")
-        feasibility = state.get("final_feasibility") or state.get("code_feasibility")
-        
+        idea = _ensure_idea_proposal(idea)
+        verification_result = state.get("verification_result")
+        # 未完成完整验证则标记 degraded，供 GUI/输出告警。
+        degraded = verification_result is None
+
         if not idea:
+            # H2b: 无任何想法可定稿 — 返回带显式 degraded 标记的最小输出，不崩溃。
+            log_msg = f"[{datetime.now().isoformat()}] finalize_idea: 无想法可定稿，输出降级标记"
+            logger.warning(log_msg)
             return {
+                "final_idea": None,
+                "degraded": True,
                 "error_message": "No idea available to finalize",
-                "logs": [f"[{datetime.now().isoformat()}] Error: No idea to finalize"],
+                "logs": [log_msg],
             }
-        
+
+        idea_title = idea.title if hasattr(idea, "title") else "unknown"
+
         # Generate new version
         import uuid
         new_version_id = f"v{datetime.now().strftime('%Y%m%d_%H%M%S')}_{str(uuid.uuid4())[:8]}"
-        
-        # Update version history
-        version_history = state.get("version_history", [])
+
+        # Update version history (P2-8: reducer 模式，只返回新增条目)
         new_version = {
             "version_id": new_version_id,
             "timestamp": datetime.now().isoformat(),
-            "description": f"Finalized idea: {idea.title}",
+            "description": f"Finalized idea: {idea_title}"
+            + (" [DEGRADED — verification incomplete]" if degraded else ""),
             "state_snapshot": {
                 "final_idea": idea.to_dict() if hasattr(idea, "to_dict") else idea,
-                "final_review": review.to_dict() if hasattr(review, "to_dict") else review,
-                "final_feasibility": feasibility.to_dict() if hasattr(feasibility, "to_dict") else feasibility
+                "verification_result": verification_result,
             }
         }
-        version_history.append(new_version)
-        
-        log_msg = f"[{datetime.now().isoformat()}] Finalized idea: {idea.title}"
+
+        log_msg = (
+            f"[{datetime.now().isoformat()}] Finalized idea: {idea_title}"
+            + (" (DEGRADED: verification incomplete)" if degraded else "")
+        )
         logger.info(log_msg)
-        
+
         return {
             "final_idea": idea,
-            "final_review": review,
-            "final_feasibility": feasibility,
+            "degraded": degraded,
             "version_id": new_version_id,
-            "version_history": version_history,
+            "version_history": [new_version],
             "logs": [log_msg],
         }
     except Exception as e:
@@ -1006,12 +613,13 @@ def finalize_idea(state: ResearchState) -> dict[str, Any]:
         }
 
 
+@_timed_node
 def plan_experiment(state: ResearchState) -> dict[str, Any]:
     """
     Generate experiment plan using Planning Agent.
     
     Enhanced to:
-    - Pass richer context (review + feasibility) to agent
+    - Pass verification result as context to agent
     - Save Markdown plan to state
     - Auto-generate result template based on plan
     """
@@ -1019,8 +627,7 @@ def plan_experiment(state: ResearchState) -> dict[str, Any]:
         logger.info("Planning experiment...")
         
         idea = state.get("final_idea")
-        review = state.get("final_review")
-        feasibility = state.get("final_feasibility")
+        verification_result = state.get("verification_result")
         constraints = state.get("domain_constraints", {})
         
         if not idea:
@@ -1030,26 +637,50 @@ def plan_experiment(state: ResearchState) -> dict[str, Any]:
             }
         
         planning_agent = get_planning_agent()
-        
+
         # 动态更新研究方向，确保 agent 使用正确的研究方向
         research_domain = state.get("research_domain", "")
         if research_domain:
             planning_agent.update_research_domain(research_domain)
-        
+
+        # H4: 运行 CodeCheckerAgent 评估实现可行性，结果存入 state 供 proposal/scaffold 复用。
+        # 失败时降级为 None，不阻断规划。
+        feasibility = None
+        code_feasibility_dict = None
+        try:
+            checker_idea = _ensure_idea_proposal(idea)
+            checker = get_code_checker_agent()
+            check_result = checker.run({
+                "idea": checker_idea,
+                "technical_approach": getattr(checker_idea, "technical_approach", ""),
+            })
+            feasibility = check_result.get("feasibility")
+            if feasibility is not None and hasattr(feasibility, "to_dict"):
+                code_feasibility_dict = feasibility.to_dict()
+        except Exception as e:
+            logger.warning(f"CodeChecker 可行性评估失败，降级为 None: {e}")
+            feasibility = None
+            code_feasibility_dict = None
+
         result = planning_agent.run({
             "idea": idea,
-            "review": review,
+            "review": None,
             "feasibility": feasibility,
+            "verification_result": verification_result,
             "constraints": constraints,
         })
         
         plan = result["plan"]
         experiment_type = result["experiment_type"]
         
-        # Task 6: Validate plan completeness
+        # Task 6: Validate plan completeness; repair missing critical fields
         completeness = planning_agent.validate_plan_completeness(plan)
         if not completeness["is_complete"]:
-            logger.warning(f"Experiment plan missing fields: {completeness['missing']}")
+            logger.warning(f"Experiment plan missing fields: {completeness['missing']}, attempting repair")
+            plan = planning_agent.repair_plan(plan, completeness["missing"])
+            recheck = planning_agent.validate_plan_completeness(plan)
+            if not recheck["is_complete"]:
+                logger.warning(f"Plan still missing after repair: {recheck['missing']}")
         
         # Generate result template based on the plan (with idea for richer context)
         result_template = planning_agent.generate_result_template(plan, idea=idea)
@@ -1058,8 +689,7 @@ def plan_experiment(state: ResearchState) -> dict[str, Any]:
         import uuid
         new_version_id = f"v{datetime.now().strftime('%Y%m%d_%H%M%S')}_{str(uuid.uuid4())[:8]}"
         
-        # Update version history
-        version_history = state.get("version_history", [])
+        # Update version history (P2-8: reducer 模式，只返回新增条目)
         new_version = {
             "version_id": new_version_id,
             "timestamp": datetime.now().isoformat(),
@@ -1069,7 +699,6 @@ def plan_experiment(state: ResearchState) -> dict[str, Any]:
                 "experiment_type": experiment_type
             }
         }
-        version_history.append(new_version)
         
         log_msg = (
             f"[{datetime.now().isoformat()}] Generated experiment plan: "
@@ -1079,22 +708,29 @@ def plan_experiment(state: ResearchState) -> dict[str, Any]:
         logger.info(log_msg)
         
         # --- Auto-ingest: Store experiment plan to research memory ---
+        # P2-10: 后台化，不阻塞节点返回
         try:
             settings = get_settings()
             if settings.memory_auto_ingest:
-                vs = get_vector_store()
-                idea_title = idea.title if hasattr(idea, "title") else "unknown"
-                vs.add_experiment_plan(plan.to_dict(), idea_title)
+                def _ingest_plan():
+                    try:
+                        vs = get_vector_store()
+                        idea_title = idea.title if hasattr(idea, "title") else "unknown"
+                        vs.add_experiment_plan(plan.to_dict(), idea_title)
+                    except Exception as e:
+                        logger.debug(f"Memory auto-ingest (experiment plan) failed: {e}")
+                threading.Thread(target=_ingest_plan, daemon=True).start()
         except Exception as e:
-            logger.debug(f"Memory auto-ingest (experiment plan) failed: {e}")
+            logger.debug(f"Memory auto-ingest (experiment plan) dispatch failed: {e}")
         
         return {
             "experiment_plan": plan.to_dict(),
             "experiment_plan_markdown": plan.markdown_plan,
             "experiment_type": experiment_type,
             "experiment_result_template": result_template,
+            "code_feasibility": code_feasibility_dict,
             "version_id": new_version_id,
-            "version_history": version_history,
+            "version_history": [new_version],
             "logs": [log_msg],
         }
     except Exception as e:
@@ -1106,6 +742,7 @@ def plan_experiment(state: ResearchState) -> dict[str, Any]:
         }
 
 
+@_timed_node
 def generate_scaffold(state: ResearchState) -> dict[str, Any]:
     """
     Generate experiment code scaffold based on the experiment plan.
@@ -1117,7 +754,7 @@ def generate_scaffold(state: ResearchState) -> dict[str, Any]:
         logger.info("Generating experiment scaffold (enhanced)...")
         
         idea = state.get("final_idea")
-        feasibility = state.get("final_feasibility")
+        verification_result = state.get("verification_result")
         plan = state.get("experiment_plan", {})
         
         if not idea:
@@ -1130,16 +767,20 @@ def generate_scaffold(state: ResearchState) -> dict[str, Any]:
         
         # Reconstruct IdeaProposal if needed
         idea = _ensure_idea_proposal(idea)
-        
+
+        # H4: 复用 plan_experiment 存入的真实可行性评估
+        from ideaspark.application.state_codec import restore_code_feasibility
+        feasibility = restore_code_feasibility(state.get("code_feasibility"))
+
         generator = CodeScaffoldGenerator()
         scaffold_code = generator.generate(idea=idea, feasibility=feasibility, experiment_plan=plan)
-        
+
         # Task 5: Generate training script
         train_script = generator.generate_training_script(idea=idea, experiment_plan=plan)
-        
+
         # Task 5: Generate eval script
         eval_script = generator.generate_eval_script(idea=idea)
-        
+
         # Task 5: Generate requirements.txt
         requirements_txt = generator.generate_requirements(feasibility=feasibility)
         
@@ -1162,7 +803,7 @@ def generate_scaffold(state: ResearchState) -> dict[str, Any]:
         config = ExperimentConfig(
             experiment_id=f"{datetime.now().strftime('%Y%m%d')}_{idea.id}",
             idea=idea,
-            review=state.get("final_review"),
+            review=None,
             code_feasibility=feasibility,
             architecture=f"{idea.transferred_method}",
             backbone=training_config.get("backbone", ""),
@@ -1182,390 +823,6 @@ def generate_scaffold(state: ResearchState) -> dict[str, Any]:
     except Exception as e:
         logger.error(f"节点 [generate_scaffold] 执行失败: {e}", exc_info=True)
         error_msg = f"[{datetime.now().isoformat()}] [generate_scaffold] 执行错误: {str(e)}"
-        return {
-            "logs": [error_msg],
-            "error_message": str(e),
-        }
-
-
-def wait_for_user(state: ResearchState) -> dict[str, Any]:
-    """
-    Pause workflow and wait for user to complete experiments.
-    
-    Uses LangGraph's NodeInterrupt to pause execution.
-    The user should upload results and call `ideaspark resume`.
-    """
-    try:
-        logger.info("Waiting for user to complete experiments...")
-        
-        if state.get("user_experiment_completed"):
-            log_msg = f"[{datetime.now().isoformat()}] User experiment already completed"
-            logger.info(log_msg)
-            return {
-                "waiting_for_user": False,
-                "logs": [log_msg],
-            }
-        
-        # Save checkpoint before pausing
-        from ideaspark.pipeline.checkpoint_manager import CheckpointManager
-        
-        checkpoint_mgr = CheckpointManager()
-        checkpoint_id = f"wait_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
-        checkpoint_mgr.save(dict(state), checkpoint_id)
-        
-        log_msg = (
-            f"[{datetime.now().isoformat()}] Workflow paused. "
-            f"Checkpoint saved: {checkpoint_id}. "
-            f"Please complete experiments and run: ideaspark upload-results <path> && ideaspark resume"
-        )
-        logger.info(log_msg)
-        
-        raise NodeInterrupt(
-            f"Workflow paused - waiting for user experiments.\n"
-            f"Checkpoint: {checkpoint_id}\n"
-            f"Upload results with: ideaspark upload-results ./results.json\n"
-            f"Resume with: ideaspark resume"
-        )
-    except NodeInterrupt:
-        raise
-    except Exception as e:
-        logger.error(f"节点 [wait_for_user] 执行失败: {e}", exc_info=True)
-        error_msg = f"[{datetime.now().isoformat()}] [wait_for_user] 执行错误: {str(e)}"
-        return {
-            "logs": [error_msg],
-            "error_message": str(e),
-        }
-
-
-def parse_results(state: ResearchState) -> dict[str, Any]:
-    """
-    Parse user-uploaded experiment results.
-    """
-    try:
-        logger.info("Parsing experiment results...")
-        
-        results_path = state.get("user_results_path", "")
-        
-        if not results_path:
-            return {
-                "parsed_results": None,
-                "logs": [f"[{datetime.now().isoformat()}] Error: No results path provided"],
-            }
-        
-        parser = get_result_parser()
-        
-        try:
-            result = parser.parse_json(Path(results_path))
-        except (FileNotFoundError, ValueError) as e:
-            return {
-                "parsed_results": None,
-                "error_message": f"Failed to parse results: {e}",
-                "logs": [f"[{datetime.now().isoformat()}] Error parsing results: {e}"],
-            }
-        
-        # Extract visualization elements
-        viz_elements = []
-        for fig_name, fig_desc in result.visualization_descriptions.items():
-            viz_elements.append({
-                "name": fig_name,
-                "description": fig_desc,
-            })
-        
-        # Generate new version
-        import uuid
-        new_version_id = f"v{datetime.now().strftime('%Y%m%d_%H%M%S')}_{str(uuid.uuid4())[:8]}"
-        
-        # Update version history
-        version_history = state.get("version_history", [])
-        new_version = {
-            "version_id": new_version_id,
-            "timestamp": datetime.now().isoformat(),
-            "description": f"Parsed experiment results: {result.result_id}",
-            "state_snapshot": {
-                "parsed_results": result.to_dict(),
-                "visualization_elements": viz_elements
-            }
-        }
-        version_history.append(new_version)
-        
-        log_msg = (
-            f"[{datetime.now().isoformat()}] Parsed results: "
-            f"successful={result.is_successful}, "
-            f"methods={len(result.metrics)}"
-        )
-        logger.info(log_msg)
-        
-        return {
-            "parsed_results": result.to_dict(),
-            "visualization_elements": viz_elements,
-            "version_id": new_version_id,
-            "version_history": version_history,
-            "logs": [log_msg],
-        }
-    except Exception as e:
-        logger.error(f"节点 [parse_results] 执行失败: {e}", exc_info=True)
-        error_msg = f"[{datetime.now().isoformat()}] [parse_results] 执行错误: {str(e)}"
-        return {
-            "logs": [error_msg],
-            "error_message": str(e),
-        }
-
-
-def run_experiment(state: ResearchState) -> dict[str, Any]:
-    """
-    实验环境准备：保存实验代码和配置到实验目录，等待用户手动执行。
-    
-    不再自动执行实验，而是准备好实验环境后等待用户上传结果。
-    """
-    try:
-        logger.info("准备实验环境...")
-        
-        experiment_plan = state.get("experiment_plan")
-        experiment_scaffold = state.get("experiment_scaffold")
-        
-        if not experiment_plan:
-            return {
-                "logs": [f"[{datetime.now().isoformat()}] Error: No experiment plan available"],
-                "error_message": "No experiment plan available",
-            }
-        
-        if not experiment_scaffold:
-            return {
-                "logs": [f"[{datetime.now().isoformat()}] Error: No experiment scaffold available"],
-                "error_message": "No experiment scaffold available",
-            }
-        
-        import json
-        from pathlib import Path
-        from ideaspark.config.settings import get_settings
-
-        # 使用用户在“设置-路径设置”中配置的实验输出目录，避免硬编码相对路径
-        experiment_dir = Path(get_settings().experiments_dir)
-        experiment_dir.mkdir(parents=True, exist_ok=True)
-
-        plan_id = experiment_plan.get("plan_id", "unknown")
-        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-        exp_dir = experiment_dir / f"{plan_id}_{timestamp}"
-        exp_dir.mkdir(parents=True, exist_ok=True)
-        
-        # Save scaffold code
-        scaffold_path = exp_dir / "model_scaffold.py"
-        with open(scaffold_path, "w", encoding="utf-8") as f:
-            f.write(experiment_scaffold.get("code", ""))
-        
-        # Save training script (Task 5)
-        train_script = experiment_scaffold.get("train_script", "")
-        if train_script:
-            train_path = exp_dir / "train.py"
-            with open(train_path, "w", encoding="utf-8") as f:
-                f.write(train_script)
-        
-        # Save evaluation script (Task 5)
-        eval_script = experiment_scaffold.get("eval_script", "")
-        if eval_script:
-            eval_path = exp_dir / "evaluate.py"
-            with open(eval_path, "w", encoding="utf-8") as f:
-                f.write(eval_script)
-        
-        # Save requirements.txt (Task 5)
-        requirements_txt = experiment_scaffold.get("requirements_txt", "")
-        if requirements_txt:
-            req_path = exp_dir / "requirements.txt"
-            with open(req_path, "w", encoding="utf-8") as f:
-                f.write(requirements_txt)
-        
-        # Save experiment plan
-        plan_path = exp_dir / "experiment_plan.json"
-        with open(plan_path, "w", encoding="utf-8") as f:
-            json.dump(experiment_plan, f, ensure_ascii=False, indent=2)
-        
-        # Save experiment config
-        config_path = exp_dir / "experiment_config.json"
-        experiment_config = state.get("experiment_config", {})
-        with open(config_path, "w", encoding="utf-8") as f:
-            json.dump(experiment_config, f, ensure_ascii=False, indent=2)
-        
-        # Generate result template for user
-        result_template = {
-            "result_id": "",
-            "plan_id": plan_id,
-            "metrics": {
-                "example_metric_1": 0.0,
-                "example_metric_2": 0.0,
-            },
-            "ablation_results": {},
-            "best_epoch": 0,
-            "is_successful": True,
-            "visualization_descriptions": {},
-            "figures": {},
-            "failure_analysis": None
-        }
-        template_path = exp_dir / "result_template.json"
-        with open(template_path, "w", encoding="utf-8") as f:
-            json.dump(result_template, f, ensure_ascii=False, indent=2)
-        
-        # Create README with instructions
-        readme_content = f"""# 实验目录: {plan_id}
-
-## 文件说明
-- `model_scaffold.py`: 实验代码脚手架
-- `experiment_plan.json`: 实验计划
-- `experiment_config.json`: 实验配置
-- `result_template.json`: 结果模板（请按此格式填写实验结果）
-
-## 使用步骤
-1. 基于 model_scaffold.py 实现并运行实验
-2. 按照 result_template.json 的格式整理实验结果
-3. 将结果保存为 experiment_results.json
-4. 在系统界面上传结果文件
-"""
-        readme_path = exp_dir / "README.md"
-        with open(readme_path, "w", encoding="utf-8") as f:
-            f.write(readme_content)
-        
-        log_msg = f"[{datetime.now().isoformat()}] 实验环境已准备: {exp_dir}"
-        logger.info(log_msg)
-        
-        return {
-            "experiment_directory": str(exp_dir),
-            "user_experiment_completed": False,
-            "waiting_for_user": True,
-            "logs": [log_msg],
-        }
-    except Exception as e:
-        logger.error(f"节点 [run_experiment] 执行失败: {e}", exc_info=True)
-        error_msg = f"[{datetime.now().isoformat()}] [run_experiment] 执行错误: {str(e)}"
-        return {
-            "logs": [error_msg],
-            "error_message": str(e),
-        }
-
-
-def validate_results(state: ResearchState) -> dict[str, Any]:
-    """
-    结果验证机制：验证实验结果的合理性和完整性
-    
-    实现：
-    - 检查结果格式和数据范围
-    - 验证结果与预期的一致性
-    - 识别异常值和不合理数据
-    """
-    try:
-        logger.info("结果验证机制：验证实验结果...")
-        
-        results_path = state.get("user_results_path", "")
-        
-        if not results_path:
-            return {
-                "logs": [f"[{datetime.now().isoformat()}] Error: No results path provided"],
-                "error_message": "No results path provided for validation",
-            }
-        
-        # Read and validate results
-        import json
-        from pathlib import Path
-        
-        try:
-            with open(results_path, "r", encoding="utf-8") as f:
-                results = json.load(f)
-        except Exception as e:
-            return {
-                "logs": [f"[{datetime.now().isoformat()}] Error reading results file: {e}"],
-                "error_message": f"Failed to read results file: {e}",
-            }
-        
-        # 验证结果结构
-        validation_errors = []
-        validation_warnings = []
-        
-        # 1. 验证必填字段
-        required_fields = ["result_id", "plan_id", "metrics", "is_successful"]
-        for field in required_fields:
-            if field not in results:
-                validation_errors.append(f"Missing required field: {field}")
-        
-        # 2. 验证数据类型
-        if "metrics" in results and not isinstance(results["metrics"], dict):
-            validation_errors.append("Metrics should be a dictionary")
-        
-        if "visualization_descriptions" in results and not isinstance(results["visualization_descriptions"], dict):
-            validation_errors.append("Visualization descriptions should be a dictionary")
-        
-        if "ablation_results" in results and not isinstance(results["ablation_results"], dict):
-            validation_errors.append("Ablation results should be a dictionary")
-        
-        # 3. 验证数据范围
-        if "metrics" in results and isinstance(results["metrics"], dict):
-            for metric_name, metric_value in results["metrics"].items():
-                # 检查指标值是否在合理范围内
-                if isinstance(metric_value, (int, float)):
-                    if metric_name in ["IoU", "F1", "Precision", "Recall", "Accuracy"]:
-                        if metric_value < 0 or metric_value > 1:
-                            validation_warnings.append(f"Metric {metric_name} value {metric_value} is out of range [0, 1]")
-                    elif metric_name in ["Loss", "Error"]:
-                        if metric_value < 0:
-                            validation_warnings.append(f"Metric {metric_name} value {metric_value} should be non-negative")
-        
-        # 4. 验证结果与预期的一致性
-        experiment_plan = state.get("experiment_plan", {})
-        if experiment_plan and isinstance(experiment_plan, dict):
-            # 检查指标是否与实验计划一致
-            expected_metrics = experiment_plan.get("metrics", [])
-            if expected_metrics:
-                expected_metric_names = [m.get("name", m) if isinstance(m, dict) else m for m in expected_metrics]
-                actual_metric_names = list(results.get("metrics", {}).keys())
-                
-                missing_metrics = [m for m in expected_metric_names if m not in actual_metric_names]
-                if missing_metrics:
-                    validation_warnings.append(f"Missing expected metrics: {', '.join(missing_metrics)}")
-        
-        # 5. 验证消融实验结果
-        if "ablation_results" in results and isinstance(results["ablation_results"], dict):
-            if not results["ablation_results"]:
-                validation_warnings.append("Ablation results dictionary is empty")
-        
-        # 6. 验证可视化描述
-        if "visualization_descriptions" in results and isinstance(results["visualization_descriptions"], dict):
-            required_figures = ["architecture", "performance", "ablation", "qualitative"]
-            missing_figures = [fig for fig in required_figures if fig not in results["visualization_descriptions"]]
-            if missing_figures:
-                validation_warnings.append(f"Missing visualization descriptions for: {', '.join(missing_figures)}")
-        
-        # 7. 验证实验成功状态
-        if "is_successful" in results:
-            if not results["is_successful"] and "failure_analysis" not in results:
-                validation_warnings.append("Experiment failed but no failure analysis provided")
-        
-        # 生成验证结果
-        if validation_errors:
-            error_message = "\n".join(validation_errors)
-            log_msg = f"[{datetime.now().isoformat()}] Results validation failed: {error_message}"
-            logger.error(log_msg)
-            return {
-                "logs": [log_msg],
-                "error_message": error_message,
-                "validation_errors": validation_errors,
-                "validation_warnings": validation_warnings,
-            }
-        elif validation_warnings:
-            warning_message = "\n".join(validation_warnings)
-            log_msg = f"[{datetime.now().isoformat()}] Results validation completed with warnings: {warning_message}"
-            logger.warning(log_msg)
-            return {
-                "logs": [log_msg],
-                "validation_warnings": validation_warnings,
-                "validation_passed": True,
-            }
-        else:
-            log_msg = f"[{datetime.now().isoformat()}] Results validation completed successfully"
-            logger.info(log_msg)
-            return {
-                "logs": [log_msg],
-                "validation_passed": True,
-            }
-    except Exception as e:
-        logger.error(f"节点 [validate_results] 执行失败: {e}", exc_info=True)
-        error_msg = f"[{datetime.now().isoformat()}] [validate_results] 执行错误: {str(e)}"
         return {
             "logs": [error_msg],
             "error_message": str(e),
@@ -1633,6 +890,29 @@ def _get_targeted_refiner():
     return _targeted_refiner
 
 
+def reset_verification_runtime() -> None:
+    """Reset per-run verification runtime state at the start of a workflow run.
+
+    - Resets the ToolRegistry API-call counter so per-round budget accounting
+      starts from a clean baseline (used by verify_claims).
+    - Resets the RuntimeGovernor time-budget clock if the planner singleton has
+      already been created, so a long-lived process (GUI) doesn't carry elapsed
+      time across separate runs.
+    """
+    try:
+        from ideaspark.tools.tool_registry import ToolRegistry
+        ToolRegistry.get_instance().reset_api_call_count()
+    except Exception as e:
+        logger.debug(f"reset_api_call_count failed: {e}")
+
+    if _verification_planner is not None:
+        try:
+            _verification_planner.governor.reset_clock()
+        except Exception as e:
+            logger.debug(f"governor.reset_clock failed: {e}")
+
+
+@_timed_node
 def extract_claims(state: ResearchState) -> dict[str, Any]:
     """Extract verifiable claims from the current idea proposal.
     
@@ -1666,7 +946,6 @@ def extract_claims(state: ResearchState) -> dict[str, Any]:
 
         return {
             "claims": claims_dicts,
-            "verification_round": state.get("verification_round", 0) + 1,
             "logs": [log_msg],
         }
     except Exception as e:
@@ -1678,6 +957,7 @@ def extract_claims(state: ResearchState) -> dict[str, Any]:
         }
 
 
+@_timed_node
 def verify_claims(state: ResearchState) -> dict[str, Any]:
     """Verify all extracted claims using adversarial search + evidence alignment.
     
@@ -1685,6 +965,9 @@ def verify_claims(state: ResearchState) -> dict[str, Any]:
     1. VerificationAgent: adversarial search for each claim
     2. EvidenceAligner: align collected evidence
     3. ConfidenceEstimator: compute multi-dimensional confidence
+    
+    P1-6: Supports incremental re-verification — when dirty_claim_ids is non-empty,
+    only verifies dirty/new claims and reuses old verdicts for unchanged claims.
     
     Produces a complete VerificationResult.
     """
@@ -1695,7 +978,11 @@ def verify_claims(state: ResearchState) -> dict[str, Any]:
         claims_dicts = state.get("claims", [])
         search_budget_total = get_settings().verification_search_budget
         search_budget_used = search_budget_total - state.get("verification_search_budget", search_budget_total)
-        verification_round = state.get("verification_round", 1)
+        # Round is incremented here (the actual verification step), so it advances
+        # whether we arrived via extract_claims (refine path) or directly (search path).
+        verification_round = state.get("verification_round", 0) + 1
+        dirty_claim_ids = state.get("dirty_claim_ids", [])
+        old_verdicts_dicts = state.get("claim_verdicts", [])
 
         if not claims_dicts:
             return {
@@ -1707,9 +994,52 @@ def verify_claims(state: ResearchState) -> dict[str, Any]:
         from ideaspark.models import Claim
         claims = [Claim.from_dict(c) for c in claims_dicts]
 
-        # Step 1: Adversarial verification
-        agent = _get_verification_agent()
-        verdicts = agent.verify_all(claims, idea)
+        # P0-5: 记录本轮验证前的 API 调用次数，验证后取差值做真实记账
+        from ideaspark.tools.tool_registry import ToolRegistry
+        registry = ToolRegistry.get_instance()
+        calls_before = registry.get_api_call_count()
+
+        # P1-6: 增量重验证 — 只验证 dirty/new claims
+        if dirty_claim_ids and old_verdicts_dicts and verification_round > 1:
+            dirty_set = set(dirty_claim_ids)
+            claims_to_verify = [c for c in claims if c.id in dirty_set]
+            # 复用旧 verdict：不在 dirty 集合中且 status=supported/confidence>=0.7
+            from ideaspark.models import ClaimVerdict, VerificationStatus
+            old_verdict_map = {}
+            for vd in old_verdicts_dicts:
+                if isinstance(vd, dict):
+                    old_verdict_map[vd.get("claim_id", "")] = vd
+            
+            reusable_verdicts = []
+            for c in claims:
+                if c.id not in dirty_set and c.id in old_verdict_map:
+                    old_v = old_verdict_map[c.id]
+                    if old_v.get("status") == "supported" and old_v.get("confidence", 0) >= 0.7:
+                        reusable_verdicts.append(ClaimVerdict.from_dict(old_v))
+            
+            if claims_to_verify:
+                logger.info(
+                    f"P1-6: Incremental verification — verifying {len(claims_to_verify)} dirty claims, "
+                    f"reusing {len(reusable_verdicts)} old verdicts"
+                )
+                agent = _get_verification_agent()
+                new_verdicts = agent.verify_all(claims_to_verify, idea)
+                verdicts = reusable_verdicts + new_verdicts
+                # 确保顺序与 claims 一致
+                verdict_map = {v.claim_id: v for v in verdicts}
+                verdicts = [verdict_map.get(c.id, ClaimVerdict(
+                    claim_id=c.id,
+                    status=VerificationStatus.INSUFFICIENT_EVIDENCE,
+                    confidence=0.3,
+                    weakness=["增量验证缺失"],
+                )) for c in claims]
+            else:
+                logger.info("P1-6: No dirty claims to verify, reusing all old verdicts")
+                verdicts = reusable_verdicts
+        else:
+            # Step 1: Full adversarial verification
+            agent = _get_verification_agent()
+            verdicts = agent.verify_all(claims, idea)
 
         # Step 2: Evidence alignment
         aligner = _get_evidence_aligner()
@@ -1717,8 +1047,9 @@ def verify_claims(state: ResearchState) -> dict[str, Any]:
 
         # Step 3: Confidence estimation
         estimator = _get_confidence_estimator()
-        # Track search budget consumed (approximate: 1 per claim verified)
-        budget_this_round = len(claims)
+        # P0-5: 用本轮 API 调用差值做真实记账，避免累计计数器导致预算虚高
+        api_calls_this_round = max(0, registry.get_api_call_count() - calls_before)
+        budget_this_round = max(len(claims), api_calls_this_round)
         total_budget_used = search_budget_used + budget_this_round
 
         result = estimator.estimate(
@@ -1746,6 +1077,9 @@ def verify_claims(state: ResearchState) -> dict[str, Any]:
         # Update remaining search budget
         remaining_budget = max(0, state.get("verification_search_budget", search_budget_total) - budget_this_round)
 
+        # P0-1: 合并 VerificationAgent ReAct 搜到的论文到 retrieved_papers
+        collected_papers = agent.get_collected_papers()
+
         log_msg = (
             f"[{datetime.now().isoformat()}] Verification round {verification_round}: "
             f"confidence={result.overall_confidence:.2f}, "
@@ -1757,8 +1091,11 @@ def verify_claims(state: ResearchState) -> dict[str, Any]:
         return {
             "claim_verdicts": verdicts_dicts,
             "verification_result": result_dict,
+            "verification_round": verification_round,
             "verification_history": history,
             "verification_search_budget": remaining_budget,
+            "retrieved_papers": list(state.get("retrieved_papers", [])) + collected_papers,
+            "dirty_claim_ids": [],  # P1-6: 验证完成后清空 dirty 标记
             "logs": [log_msg],
         }
     except Exception as e:
@@ -1770,6 +1107,7 @@ def verify_claims(state: ResearchState) -> dict[str, Any]:
         }
 
 
+@_timed_node
 def verification_decision(state: ResearchState) -> dict[str, Any]:
     """Make a verification decision: accept, refine, continue, or reject.
     
@@ -1786,9 +1124,13 @@ def verification_decision(state: ResearchState) -> dict[str, Any]:
         remaining_budget = state.get("verification_search_budget", 0)
 
         if not result_dict:
+            # H2: 验证结果缺失 — 必须 fail-closed，由 edges 路由器拒绝该想法，
+            # 绝不能静默放行进入接受路径。
             return {
+                "verification_decision_action": "verification_failed",
+                "verification_status": "failed",
                 "error_message": "No verification result for decision",
-                "logs": [f"[{datetime.now().isoformat()}] Error: No verification result"],
+                "logs": [f"[{datetime.now().isoformat()}] Error: No verification result (fail-closed)"],
             }
 
         # Reconstruct VerificationResult
@@ -1811,20 +1153,35 @@ def verification_decision(state: ResearchState) -> dict[str, Any]:
         )
         logger.info(log_msg)
 
+        # P1-2: 向 iteration_history 写入数据
+        iteration_history = list(state.get("iteration_history", []))
+        idea = state.get("current_idea")
+        iteration_history.append({
+            "painpoint_id": state.get("painpoint").id if state.get("painpoint") else "?",
+            "idea_title": idea.title if idea and hasattr(idea, "title") else "?",
+            "score": result.overall_confidence if result else 0,
+            "reason": decision.get("reason", action_value),
+        })
+
         return {
             "verification_decision_action": action_value,
             "refinement_targets": decision.get("refinement_targets", []),
+            "iteration_history": iteration_history,
             "logs": [log_msg],
         }
     except Exception as e:
         logger.error(f"节点 [verification_decision] 执行失败: {e}", exc_info=True)
         error_msg = f"[{datetime.now().isoformat()}] [verification_decision] 执行错误: {str(e)}"
+        # H2: 决策崩溃同样必须 fail-closed，不得静默继续。
         return {
+            "verification_decision_action": "verification_failed",
+            "verification_status": "failed",
             "logs": [error_msg],
             "error_message": str(e),
         }
 
 
+@_timed_node
 def targeted_refine(state: ResearchState) -> dict[str, Any]:
     """Apply targeted refinement based on verification failures.
     
@@ -1873,9 +1230,23 @@ def targeted_refine(state: ResearchState) -> dict[str, Any]:
         )
         logger.info(log_msg)
 
+        # P0-1: 合并 IdeationAgent ReAct 搜到的论文到 retrieved_papers
+        collected_papers = ideation_agent.get_collected_papers()
+
+        # P1-6: 提取 dirty claim IDs 供增量重验证使用
+        dirty_ids = feedback.get("refinement_targets", [])
+        # 从 verification_result 中提取失败的 claim IDs
+        if not dirty_ids and result_dict:
+            vr = result_dict if isinstance(result_dict, dict) else {}
+            for cv in vr.get("claim_verdicts", []):
+                if isinstance(cv, dict) and cv.get("status") in ("refuted", "partial_overlap"):
+                    dirty_ids.append(cv.get("claim_id", ""))
+
         return {
             "current_idea": refined_idea,
             "idea_proposals": [refined_idea],
+            "retrieved_papers": list(state.get("retrieved_papers", [])) + collected_papers,
+            "dirty_claim_ids": dirty_ids,
             "logs": [log_msg],
         }
     except Exception as e:
@@ -1884,4 +1255,398 @@ def targeted_refine(state: ResearchState) -> dict[str, Any]:
         return {
             "logs": [error_msg],
             "error_message": str(e),
+        }
+
+
+# ============================================================
+# Funnel Retrieval & Screening Nodes
+# ============================================================
+
+_lazy_screener = None
+_lazy_fast_verifier = None
+_lazy_final_auditor = None
+
+
+def _get_screener():
+    global _lazy_screener
+    if _lazy_screener is None:
+        from ideaspark.verification.screening import IdeaScreener
+        _lazy_screener = IdeaScreener()
+    return _lazy_screener
+
+
+def _get_fast_verifier():
+    global _lazy_fast_verifier
+    if _lazy_fast_verifier is None:
+        from ideaspark.verification.fast_verifier import FastVerifier
+        _lazy_fast_verifier = FastVerifier()
+    return _lazy_fast_verifier
+
+
+def _get_final_auditor():
+    global _lazy_final_auditor
+    if _lazy_final_auditor is None:
+        from ideaspark.verification.final_auditor import FinalAuditor
+        _lazy_final_auditor = FinalAuditor()
+    return _lazy_final_auditor
+
+
+@_timed_node
+def funnel_recall(state: ResearchState) -> dict[str, Any]:
+    """Funnel Retrieval: broad recall + threat scoring pipeline.
+
+    Expands the query into multiple perspectives, retrieves papers from
+    each perspective, deduplicates, and scores threat level.
+    """
+    try:
+        logger.info("Running funnel recall (broad retrieval + threat scoring)...")
+
+        idea = _ensure_idea_proposal(state.get("current_idea"))
+        papers = state.get("retrieved_papers", [])
+        research_domain = state.get("research_domain", "")
+
+        if not idea:
+            return {
+                "logs": [f"[{datetime.now().isoformat()}] Error: No idea for funnel recall"],
+            }
+
+        settings = get_settings()
+        # Gate on funnel_enabled: when disabled, skip query expansion + full-corpus
+        # embedding entirely and pass through with empty funnel fields.
+        if not settings.funnel_enabled:
+            return {
+                "funnel_expanded_queries": [],
+                "funnel_recall_papers": [],
+                "funnel_threat_papers": [],
+                "funnel_threat_scores": [],
+                "logs": [f"[{datetime.now().isoformat()}] Funnel recall disabled, pass-through"],
+            }
+
+        vector_store = get_vector_store()
+        top_k = settings.retrieve_top_k
+
+        # Stage 1: Query expansion — generate multiple perspectives
+        idea_text = f"{idea.title} {idea.hypothesis}"
+        expanded_queries = [
+            {"view_name": "core", "query_text": idea_text},
+        ]
+        if research_domain:
+            expanded_queries.append({
+                "view_name": "domain",
+                "query_text": f"{research_domain} {idea.transferred_method}",
+            })
+        if idea.source_domain:
+            expanded_queries.append({
+                "view_name": "source",
+                "query_text": f"{idea.source_domain} {idea.transferred_method}",
+            })
+
+        # Stage 2+3: Broad recall from each perspective
+        all_papers = list(papers)
+        seen_ids = {p.get("paper_id", "") for p in all_papers}
+
+        for eq in expanded_queries:
+            results = vector_store.retrieve(eq["query_text"], top_k=top_k)
+            for r in results:
+                pid = r.get("paper_id", "")
+                if pid and pid not in seen_ids:
+                    seen_ids.add(pid)
+                    all_papers.append(r)
+
+        # Stage 4-6: Threat scoring using embedding similarity
+        threat_papers = []
+        threat_scores = []
+        if all_papers:
+            from ideaspark.knowledge.vectorstore import get_embedding_model
+            model = get_embedding_model()
+            idea_emb = model.encode(idea_text, normalize_embeddings=True)
+
+            # P0-3: 批量编码所有论文文本，替代逐条 encode
+            import numpy as np
+            valid_papers = []
+            paper_texts = []
+            for p in all_papers:
+                p_text = p.get("document", "") or p.get("metadata", {}).get("title", "")
+                if p_text:
+                    valid_papers.append(p)
+                    paper_texts.append(p_text)
+            if paper_texts:
+                paper_embs = model.encode(paper_texts, normalize_embeddings=True, batch_size=64)
+                scored = [(p, float(np.dot(idea_emb, e))) for p, e in zip(valid_papers, paper_embs)]
+            else:
+                scored = []
+
+            scored.sort(key=lambda x: x[1], reverse=True)
+            top_n = min(settings.funnel_threat_top_n, len(scored))
+            threat_papers = [s[0] for s in scored[:top_n]]
+            threat_scores = [round(s[1], 4) for s in scored[:top_n]]
+
+        log_msg = (
+            f"[{datetime.now().isoformat()}] Funnel recall: "
+            f"{len(expanded_queries)} queries, {len(all_papers)} papers, "
+            f"{len(threat_papers)} threats"
+        )
+        logger.info(log_msg)
+
+        return {
+            "retrieved_papers": all_papers,
+            "funnel_expanded_queries": expanded_queries,
+            "funnel_recall_papers": all_papers,
+            "funnel_threat_papers": threat_papers,
+            "funnel_threat_scores": threat_scores,
+            "logs": [log_msg],
+        }
+    except Exception as e:
+        logger.error(f"节点 [funnel_recall] 执行失败: {e}", exc_info=True)
+        error_msg = f"[{datetime.now().isoformat()}] [funnel_recall] 执行错误: {str(e)}"
+        return {
+            "logs": [error_msg],
+            "error_message": str(e),
+        }
+
+
+@_timed_node
+def screen_idea(state: ResearchState) -> dict[str, Any]:
+    """Level 0 screening: cheap embedding-based novelty check.
+
+    No LLM calls — only sentence-transformer similarity.
+    Rejects ideas that overlap too much with existing papers.
+    """
+    try:
+        logger.info("Running L0 screening...")
+
+        idea = _ensure_idea_proposal(state.get("current_idea"))
+        papers = state.get("retrieved_papers", [])
+
+        if not idea:
+            return {
+                "screening_result": {"action": "pass", "overlap_score": 0.0, "most_similar_paper": None, "reason": "No idea to screen"},
+                "logs": [f"[{datetime.now().isoformat()}] L0 screening: no idea, pass-through"],
+            }
+
+        settings = get_settings()
+        if not getattr(settings, "verification_l0_enabled", False):
+            return {
+                "screening_result": {"action": "pass", "overlap_score": 0.0, "most_similar_paper": None, "reason": "L0 screening disabled"},
+                "logs": [f"[{datetime.now().isoformat()}] L0 screening disabled, pass-through"],
+            }
+
+        screener = _get_screener()
+        result = screener.screen(
+            idea_title=idea.title,
+            idea_hypothesis=idea.hypothesis,
+            idea_transferred_method=idea.transferred_method,
+            retrieved_papers=papers,
+        )
+
+        log_msg = (
+            f"[{datetime.now().isoformat()}] L0 screening: {result.action} "
+            f"(overlap={result.overlap_score:.4f})"
+        )
+        logger.info(log_msg)
+
+        # P1-2: reject 时向 iteration_history 写入数据
+        update = {
+            "screening_result": result.to_dict(),
+            "logs": [log_msg],
+        }
+        if result.action == "reject":
+            iteration_history = list(state.get("iteration_history", []))
+            iteration_history.append({
+                "painpoint_id": state.get("painpoint").id if state.get("painpoint") else "?",
+                "idea_title": idea.title if hasattr(idea, "title") else "?",
+                "score": 0,
+                "reason": f"L0 screening reject: overlap={result.overlap_score:.4f}",
+            })
+            update["iteration_history"] = iteration_history
+
+        return update
+    except Exception as e:
+        logger.error(f"节点 [screen_idea] 执行失败: {e}", exc_info=True)
+        error_msg = f"[{datetime.now().isoformat()}] [screen_idea] 执行错误: {str(e)}"
+        return {
+            "screening_result": {"action": "pass", "overlap_score": 0.0, "most_similar_paper": None, "reason": f"Screening error: {e}"},
+            "logs": [error_msg],
+        }
+
+
+@_timed_node
+def fast_verify(state: ResearchState) -> dict[str, Any]:
+    """Level 1 fast verification: quick sanity check on top-3 claims using v4-flash.
+
+    If L1 is disabled or claims are empty, passes through to Level 2.
+    """
+    try:
+        settings = get_settings()
+        l1_enabled = getattr(settings, "verification_l1_enabled", False)
+
+        claims_dicts = state.get("claims", [])
+        if not l1_enabled or not claims_dicts:
+            return {
+                "fast_verify_result": {
+                    "action": "proceed", "quick_confidence": 0.5,
+                    "red_flags": [], "checked_claims": 0,
+                },
+                "logs": [f"[{datetime.now().isoformat()}] L1 fast verify skipped"],
+            }
+
+        idea = _ensure_idea_proposal(state.get("current_idea"))
+        if not idea:
+            return {
+                "fast_verify_result": {
+                    "action": "proceed", "quick_confidence": 0.5,
+                    "red_flags": [], "checked_claims": 0,
+                },
+                "logs": [f"[{datetime.now().isoformat()}] L1 fast verify: no idea"],
+            }
+
+        # Reconstruct Claim objects from dicts
+        from ideaspark.models import Claim, ClaimType
+        claims = []
+        for cd in claims_dicts:
+            try:
+                claim_type = ClaimType(cd.get("claim_type", "method"))
+            except ValueError:
+                claim_type = ClaimType.METHOD
+            claims.append(Claim(
+                id=cd.get("id", ""),
+                claim_type=claim_type,
+                statement=cd.get("statement", ""),
+                source_context=cd.get("source_context", ""),
+                verification_priority=cd.get("verification_priority", 3),
+            ))
+
+        verifier = _get_fast_verifier()
+        result = verifier.verify(
+            idea_title=idea.title,
+            idea_hypothesis=idea.hypothesis,
+            claims=claims,
+        )
+
+        log_msg = (
+            f"[{datetime.now().isoformat()}] L1 fast verify: {result.action} "
+            f"(confidence={result.quick_confidence:.3f}, "
+            f"checked={result.checked_claims}, red_flags={len(result.red_flags)})"
+        )
+        logger.info(log_msg)
+
+        return {
+            "fast_verify_result": result.to_dict(),
+            "logs": [log_msg],
+        }
+
+    except Exception as e:
+        logger.error(f"节点 [fast_verify] 执行失败: {e}", exc_info=True)
+        return {
+            "fast_verify_result": {
+                "action": "proceed", "quick_confidence": 0.5,
+                "red_flags": [], "checked_claims": 0,
+            },
+            "logs": [f"[{datetime.now().isoformat()}] L1 fast verify error: {e}"],
+        }
+
+
+@_timed_node
+def final_audit(state: ResearchState) -> dict[str, Any]:
+    """Level 3 final audit: one-shot R1 cross-validation of the fully verified idea.
+
+    If L3 is disabled, passes through automatically.
+    """
+    try:
+        settings = get_settings()
+        l3_enabled = getattr(settings, "verification_l3_enabled", True)
+
+        if not l3_enabled:
+            return {
+                "audit_result": {"verdict": "pass", "confidence": 0.5, "summary": "L3 audit disabled", "caveats": []},
+                "logs": [f"[{datetime.now().isoformat()}] L3 final audit disabled, pass-through"],
+            }
+
+        # P2-11: 高置信度跳过 L3 — overall_confidence ≥ 0.85 且无 refuted claim 时直接 pass
+        verification_result = state.get("verification_result")
+        if verification_result and isinstance(verification_result, dict):
+            overall_conf = verification_result.get("overall_confidence", 0)
+            claim_verdicts = state.get("claim_verdicts", [])
+            has_refuted = any(
+                isinstance(v, dict) and v.get("status") == "refuted"
+                for v in claim_verdicts
+            )
+            if overall_conf >= 0.85 and not has_refuted:
+                logger.info(
+                    f"P2-11: Skipping L3 audit — confidence={overall_conf:.2f} ≥ 0.85, no refuted claims"
+                )
+                return {
+                    "audit_result": {
+                        "verdict": "pass",
+                        "confidence": overall_conf,
+                        "summary": "高置信度跳过 L3 审计",
+                        "caveats": [],
+                    },
+                    "logs": [f"[{datetime.now().isoformat()}] L3 audit skipped: confidence={overall_conf:.2f}"],
+                }
+
+        idea = _ensure_idea_proposal(state.get("current_idea"))
+        claims = state.get("claims", [])
+        claim_verdicts = state.get("claim_verdicts", [])
+        verification_result = state.get("verification_result")
+        threat_papers = state.get("funnel_threat_papers", [])
+
+        if not idea:
+            return {
+                "audit_result": {"verdict": "pass", "confidence": 0.5, "summary": "No idea to audit", "caveats": []},
+                "logs": [f"[{datetime.now().isoformat()}] L3 audit: no idea, pass-through"],
+            }
+
+        auditor = _get_final_auditor()
+        result = auditor.audit(
+            idea_title=idea.title,
+            idea_hypothesis=idea.hypothesis,
+            claims=claims,
+            claim_verdicts=claim_verdicts,
+            verification_result=verification_result,
+            threat_papers=threat_papers,
+        )
+
+        # If verification was conditional_accept, add risk warning to audit result
+        verification_action = state.get("verification_decision_action", "")
+        if verification_action == "conditional_accept":
+            if not hasattr(result, 'caveats'):
+                result.caveats = []
+            result.caveats.append(
+                "⚠ 验证资源耗尽但证据不充分，此结论存在风险。"
+                "建议人工复核关键论断的支撑证据。"
+            )
+            # Downgrade verdict to conditional_pass if it was pass
+            if result.verdict == "pass":
+                result.verdict = "conditional_pass"
+
+        log_msg = (
+            f"[{datetime.now().isoformat()}] L3 final audit: {result.verdict} "
+            f"(confidence={result.confidence:.3f})"
+            + (" [CONDITIONAL]" if verification_action == "conditional_accept" else "")
+        )
+        logger.info(log_msg)
+
+        # P1-2: reject 时向 iteration_history 写入数据
+        update = {
+            "audit_result": result.to_dict(),
+            "logs": [log_msg],
+        }
+        if result.verdict == "reject":
+            iteration_history = list(state.get("iteration_history", []))
+            iteration_history.append({
+                "painpoint_id": state.get("painpoint").id if state.get("painpoint") else "?",
+                "idea_title": idea.title if hasattr(idea, "title") else "?",
+                "score": result.confidence if hasattr(result, "confidence") else 0,
+                "reason": f"L3 audit reject: confidence={result.confidence:.3f}",
+            })
+            update["iteration_history"] = iteration_history
+
+        return update
+    except Exception as e:
+        logger.error(f"节点 [final_audit] 执行失败: {e}", exc_info=True)
+        error_msg = f"[{datetime.now().isoformat()}] [final_audit] 执行错误: {str(e)}"
+        return {
+            "audit_result": {"verdict": "conditional_pass", "confidence": 0.5, "summary": f"Audit error: {e}", "caveats": []},
+            "logs": [error_msg],
         }

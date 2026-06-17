@@ -33,7 +33,7 @@ class ClaimExtractor(BaseAgent):
             llm=llm,
             prompt_file="claim_extractor.yaml",
             temperature=0.3,
-            task_type=TaskType.REASONING,
+            task_type=TaskType.FAST,
         )
 
     def run(self, input_data: dict[str, Any]) -> dict[str, Any]:
@@ -75,93 +75,125 @@ class ClaimExtractor(BaseAgent):
         )
 
         logger.info(f"[{self.name}] Extracting claims from: {idea.title}")
-        response = self._call_llm(user_prompt)
+        # M8: parse with one retry-on-failure before idea-aware fallback.
+        schema_hint = (
+            '[{"id": "claim_001", "claim_type": "novelty|method|dataset|'
+            'benchmark|architecture|feasibility", "statement": "...", '
+            '"source_context": "...", "verification_priority": 1-5}]'
+        )
+        try:
+            data = self._call_llm_json(user_prompt, schema_hint=schema_hint, array=True)
+            claims = self._claims_from_list(data, idea.id)
+            if not claims:
+                raise ValueError("No valid claims parsed")
+        except (json.JSONDecodeError, ValueError) as e:
+            logger.warning(
+                f"[{self.name}] Claim extraction failed after retry ({e}); "
+                f"using DEGRADED idea-aware fallback claims"
+            )
+            claims = self._generate_fallback_claims(idea)
 
-        claims = self._parse_claims(response, idea.id)
         # Sort by priority descending
         claims.sort(key=lambda c: c.verification_priority, reverse=True)
 
         logger.info(f"[{self.name}] Extracted {len(claims)} claims")
         return claims
 
+    def _claims_from_list(self, data: Any, idea_id: str) -> list[Claim]:
+        """Build Claim objects from a parsed JSON list."""
+        if not isinstance(data, list):
+            raise ValueError("Expected a JSON array")
+
+        claims = []
+        for i, item in enumerate(data):
+            if not isinstance(item, dict):
+                continue
+
+            # Validate claim_type
+            raw_type = item.get("claim_type", "method")
+            try:
+                claim_type = ClaimType(raw_type)
+            except ValueError:
+                claim_type = ClaimType.METHOD
+
+            # Generate stable claim ID
+            claim_id = item.get("id", f"claim_{idea_id}_{i:03d}")
+
+            claims.append(Claim(
+                id=claim_id,
+                claim_type=claim_type,
+                statement=item.get("statement", ""),
+                source_context=item.get("source_context", ""),
+                verification_priority=max(1, min(5, int(item.get("verification_priority", 3)))),
+            ))
+
+        return claims
+
     def _parse_claims(self, response: str, idea_id: str) -> list[Claim]:
-        """Parse LLM response into Claim objects.
-        
-        Args:
-            response: Raw LLM response text
-            idea_id: Parent idea ID for generating claim IDs
-            
-        Returns:
-            List of Claim objects
-        """
+        """Parse LLM response into Claim objects (legacy single-shot parser)."""
         try:
-            # Extract JSON array from response
-            json_match = re.search(r'\[[\s\S]*\]', response)
-            if not json_match:
-                raise ValueError("No JSON array found in response")
-
-            data = json.loads(json_match.group())
-
-            if not isinstance(data, list):
-                raise ValueError("Expected a JSON array")
-
-            claims = []
-            for i, item in enumerate(data):
-                if not isinstance(item, dict):
-                    continue
-
-                # Validate claim_type
-                raw_type = item.get("claim_type", "method")
-                try:
-                    claim_type = ClaimType(raw_type)
-                except ValueError:
-                    claim_type = ClaimType.METHOD
-
-                # Generate stable claim ID
-                claim_id = item.get("id", f"claim_{idea_id}_{i:03d}")
-
-                claim = Claim(
-                    id=claim_id,
-                    claim_type=claim_type,
-                    statement=item.get("statement", ""),
-                    source_context=item.get("source_context", ""),
-                    verification_priority=max(1, min(5, int(item.get("verification_priority", 3)))),
-                )
-                claims.append(claim)
-
-            return claims
-
+            data = self.extract_json(response, array=True)
+            return self._claims_from_list(data, idea_id)
         except (json.JSONDecodeError, ValueError) as e:
             logger.warning(f"[{self.name}] Failed to parse claims: {e}")
-            # Generate a minimal set of fallback claims from the idea
-            return self._generate_fallback_claims(idea_id)
+            return []
 
-    def _generate_fallback_claims(self, idea_id: str) -> list[Claim]:
-        """Generate minimal fallback claims when LLM parsing fails.
-        
+    def _generate_fallback_claims(self, idea: IdeaProposal) -> list[Claim]:
+        """Generate idea-aware fallback claims when LLM parsing fails.
+
+        M8: Instead of idea-agnostic boilerplate (which causes the pipeline to
+        "verify" generic claims), these claims reference the actual idea's
+        title/method/hypothesis so downstream verification stays meaningful.
+        Each claim is flagged as degraded via source_context.
+
         Returns:
-            A minimal list of generic claims
+            A minimal list of idea-specific claims.
         """
-        return [
+        idea_id = idea.id
+        title = idea.title or "该研究"
+        method = idea.transferred_method or "所提方法"
+        source = idea.source_domain or "源领域"
+        painpoint = idea.painpoint or "目标痛点"
+        hypothesis = idea.hypothesis or ""
+        gain = idea.expected_gain or "预期提升"
+
+        degraded = "[extraction_degraded] 自动降级生成，未经LLM结构化提取"
+
+        claims = [
             Claim(
                 id=f"claim_{idea_id}_fallback_001",
                 claim_type=ClaimType.NOVELTY,
-                statement="该研究组合是全新的，尚无高度相似的已发表工作",
-                source_context="核心创新声明",
+                statement=(
+                    f"将{method}（源自{source}）应用于'{painpoint}'是全新的组合，"
+                    f"尚无高度相似的已发表工作（'{title}'）"
+                ),
+                source_context=degraded,
                 verification_priority=5,
             ),
             Claim(
                 id=f"claim_{idea_id}_fallback_002",
                 claim_type=ClaimType.FEASIBILITY,
-                statement="所提出的技术路线在现有工具和框架下可实现",
-                source_context="技术可行性",
+                statement=(
+                    f"'{title}'所提出的技术路线（{method}）在现有工具和框架下可实现"
+                ),
+                source_context=degraded,
                 verification_priority=4,
             ),
             Claim(
                 id=f"claim_{idea_id}_fallback_003",
                 claim_type=ClaimType.METHOD,
-                statement="所迁移的方法在目标场景下有效",
-                source_context="方法论假设",
+                statement=(
+                    (hypothesis.strip() or f"{method}在'{painpoint}'场景下有效")
+                ),
+                source_context=degraded,
                 verification_priority=3,
             ),
+            Claim(
+                id=f"claim_{idea_id}_fallback_004",
+                claim_type=ClaimType.FEASIBILITY,
+                statement=f"'{title}'可达成预期效果：{gain}",
+                source_context=degraded,
+                verification_priority=2,
+            ),
         ]
+        return claims

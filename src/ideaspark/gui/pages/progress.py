@@ -1,8 +1,6 @@
 """Progress page component for IdeaSpark GUI - Workflow execution monitoring."""
 
 import asyncio
-import csv
-import io
 import logging
 from typing import Optional
 from urllib.parse import parse_qs
@@ -30,14 +28,12 @@ class ProgressPage:
         self.phase_labels: dict = {}
         self.progress_bar: Optional[ui.linear_progress] = None
         self.status_label: Optional[ui.label] = None
-        self.iteration_cards: list = []
-        self.timeline_container: Optional[ui.row] = None
-        self.card_view_container: Optional[ui.scroll_area] = None
-        self.table_view_container: Optional[ui.column] = None
-        self.current_view: str = "card"  # "card" or "table"
+        self.verification_card: Optional[ui.card] = None
         self._completion_notified: bool = False
         self._error_shown: bool = False
         self._action_checked: bool = False
+        self._client_alive: bool = True  # 客户端存活标记
+        self._timer: Optional[ui.timer] = None
         
         self._build_ui()
         
@@ -45,10 +41,23 @@ class ProgressPage:
         self.runner.add_progress_callback(self._on_progress_update)
         
         # Start periodic UI update
-        self._timer = ui.timer(1.0, self._update_ui)
+        self._timer = ui.timer(1.0, self._safe_update_ui)
         
         # Check action after a short delay to ensure UI is ready
         ui.timer(0.1, self._check_action, once=True)
+        
+        # Register client disconnect handler to clean up resources.
+        # Scope it to THIS client (not app-wide) — app.on_disconnect registers a
+        # global handler that is never removed, so a new handler accumulates on
+        # every visit to /progress and fires against the wrong (current) instance
+        # when an *earlier* page's client tears down, killing this page's update
+        # timer and freezing it on the loading overlay. The per-client handler is
+        # bound to this connection and auto-removed when it disconnects.
+        try:
+            ui.context.client.on_disconnect(self._on_client_disconnect)
+        except Exception:
+            # Fallback for environments without an active client context.
+            app.on_disconnect(self._on_client_disconnect)
     
     def _build_ui(self):
         """Build the progress page UI with responsive design."""
@@ -81,13 +90,13 @@ class ProgressPage:
             
             # Phase visualization - compact horizontal
             self._build_phase_section()
-            
-            # Iteration timeline - new feature
-            self._build_iteration_timeline()
-            
-            # Current iteration details
-            self._build_current_iteration()
-            
+
+            # Idea iteration journey — the outer generate→evaluate→regenerate loop
+            self._build_attempt_section()
+
+            # Verification progress - per-round iterative review timeline
+            self._build_verification_section()
+
             # Log output
             self._build_log_section()
             
@@ -107,6 +116,8 @@ class ProgressPage:
                         with ui.row().classes("items-center gap-3"):
                             ui.label("工作流执行").classes("text-xl font-bold")
                             self.status_badge = ui.badge("空闲").props("color=grey")
+                            self.mode_badge = ui.badge("").props("color=blue-6 outline")
+                            self.mode_badge.set_visibility(False)
                         self.step_label = ui.label("等待开始...").classes("text-sm text-gray-500 truncate")
                     
                     # Right: Progress info
@@ -136,76 +147,94 @@ class ProgressPage:
                                 ui.icon(icon, size="sm").classes(f"text-gray-400")
                                 ui.label(phase_name).classes("text-sm font-medium")
     
-    def _build_iteration_timeline(self):
-        """Build iteration timeline with visual cards and table view."""
-        with ui.card().classes("w-full shadow-md border border-gray-200"):
-            with ui.card_section().classes("w-full p-4"):
-                with ui.row().classes("items-center justify-between mb-3 flex-wrap gap-2"):
-                    with ui.row().classes("items-center gap-3"):
-                        ui.label("迭代历程").classes("text-base font-bold")
-                        ui.label().bind_text_from(
-                            self.runner.progress, "iteration",
-                            backward=lambda x: f"第 {x} 轮"
-                        ).classes("text-sm text-gray-500")
-                    
-                    # View toggle buttons
-                    with ui.button_group().classes("ml-auto"):
-                        self.card_view_btn = ui.button(
-                            icon="view_module",
-                            on_click=lambda: self._show_view("card")
-                        ).props("flat dense").tooltip("卡片视图")
-                        self.table_view_btn = ui.button(
-                            icon="table_rows",
-                            on_click=lambda: self._show_view("table")
-                        ).props("flat dense").tooltip("表格视图")
-                
-                # Card view container (scrollable horizontal)
-                self.card_view_container = ui.scroll_area().classes("w-full h-64")
-                with self.card_view_container:
-                    self.timeline_container = ui.row().classes("gap-3 w-full")
-                    
-                    # Placeholder for empty state
-                    self.empty_timeline_label = ui.label("暂无迭代记录，等待工作流启动...").classes(
-                        "text-gray-400 text-sm w-full text-center py-8"
-                    )
-                
-                # Table view container (hidden by default)
-                self.table_view_container = ui.column().classes("w-full hidden")
-                with self.table_view_container:
-                    self.table_placeholder = ui.label("点击表格视图按钮查看数据").classes(
-                        "text-gray-400 text-sm w-full text-center py-8"
-                    )
-    
-    def _build_current_iteration(self):
-        """Build current iteration details section."""
-        with ui.card().classes("w-full shadow-md border border-gray-200"):
-            with ui.card_section().classes("w-full p-4"):
-                ui.label("当前迭代详情").classes("text-base font-bold mb-3")
-                
-                # Flex layout: title takes remaining space, metadata fields are compact
-                with ui.row().classes("w-full gap-4 items-start flex-wrap"):
-                    # Idea title - flex-1 takes all available space; min-w-0 enables line-clamp
-                    with ui.column().classes("gap-1 flex-1 min-w-0"):
-                        ui.label("想法标题").classes("text-xs text-gray-500")
-                        self.idea_label = ui.label("-").classes("text-sm font-medium line-clamp-2")
-                    
-                    # Score - flex-none with fixed width, compact
-                    with ui.column().classes("gap-1 flex-none w-20 text-center"):
-                        ui.label("评分").classes("text-xs text-gray-500")
-                        self.score_label = ui.label("-").classes("text-sm font-semibold")
-                    
-                    # Decision - flex-none with fixed width, use badge for visual emphasis
-                    with ui.column().classes("gap-1 flex-none w-20 items-center"):
-                        ui.label("决策").classes("text-xs text-gray-500")
-                        self.decision_label = ui.label("-").classes("text-sm font-medium px-2 py-0.5 rounded-full text-center")
-                    
-                    # Phase - flex-none with fixed width
-                    with ui.column().classes("gap-1 flex-none w-24 text-center"):
-                        ui.label("当前阶段").classes("text-xs text-gray-500")
-                        self.phase_detail_label = ui.label("-").classes("text-sm font-medium")
-    
+    def _build_attempt_section(self):
+        """Build the outer-loop showcase: the system generating an idea, putting
+        it through the L0→L1→L2→L3 gauntlet, and — if it fails — discarding it and
+        regenerating from a fresh painpoint. Makes the 'generate → evaluate →
+        rethink' cycle visible rather than presenting one idea as done."""
+        self.attempt_card = ui.card().classes("w-full shadow-md border border-gray-200")
+        self.attempt_card.set_visibility(False)  # Hidden until the first attempt starts
 
-    
+        with self.attempt_card:
+            with ui.card_section().classes("w-full p-4"):
+                with ui.row().classes("items-center justify-between mb-1 flex-wrap gap-2"):
+                    with ui.row().classes("items-center gap-2 min-w-0"):
+                        ui.icon("psychology", size="sm").classes("text-amber-500")
+                        ui.label("创意迭代历程").classes("text-base font-bold")
+                    self.attempt_count_label = ui.badge("尝试 0").props("color=amber outline")
+                ui.label(
+                    "系统生成想法 → 多级评审 → 不通过则换个角度重新构思，直到找到经得起验证的想法"
+                ).classes("text-xs text-gray-400 mb-3")
+
+                self.attempt_timeline_container = ui.column().classes("w-full gap-0")
+                with self.attempt_timeline_container:
+                    ui.label("等待第一个想法...").classes("text-gray-400 text-sm py-2")
+
+    def _build_verification_section(self):
+        """Build the iterative-review showcase: a per-round timeline narrating
+        how each review round critiqued the idea, how confidence moved, and what
+        the system did in response (refine / search more / accept / reject)."""
+        self.verification_card = ui.card().classes("w-full shadow-md border border-gray-200")
+        self.verification_card.set_visibility(False)  # Hidden until verification starts
+
+        with self.verification_card:
+            with ui.card_section().classes("w-full p-4"):
+                # Header: title + idea under review + round/budget chips
+                with ui.row().classes("items-center justify-between mb-1 flex-wrap gap-2"):
+                    with ui.row().classes("items-center gap-2 min-w-0"):
+                        ui.icon("autorenew", size="sm").classes("text-indigo-500")
+                        ui.label("迭代验证").classes("text-base font-bold")
+                    with ui.row().classes("items-center gap-2 flex-wrap"):
+                        self.verification_round_label = ui.badge("轮次 0/5").props(
+                            "color=indigo outline"
+                        )
+                        self.verification_budget_label = ui.badge("预算 -").props(
+                            "color=grey outline"
+                        )
+
+                # Idea being reviewed
+                with ui.row().classes("items-baseline gap-2 mb-1 w-full"):
+                    ui.label("验证想法:").classes("text-xs text-gray-400 flex-none")
+                    self.idea_label = ui.label("-").classes(
+                        "text-sm font-medium text-gray-700 truncate"
+                    )
+
+                # Single status line — the current state of the loop
+                self.verification_status_label = ui.label("等待验证开始...").classes(
+                    "text-sm text-indigo-600 mb-3"
+                )
+
+                # The timeline — the centerpiece. Each round is a node.
+                self.verification_timeline_container = ui.column().classes("w-full gap-0")
+                with self.verification_timeline_container:
+                    self.verification_timeline_placeholder = ui.label(
+                        "等待第一轮审阅..."
+                    ).classes("text-gray-400 text-sm py-2")
+
+    def _decision_style(self, action: str) -> dict:
+        """Visual tokens for a verification decision/action."""
+        return {
+            "accept": {
+                "label": "接受", "icon": "check_circle", "color": "green",
+                "dot": "bg-green-500", "text": "text-green-700",
+            },
+            "reject": {
+                "label": "拒绝", "icon": "cancel", "color": "red",
+                "dot": "bg-red-500", "text": "text-red-700",
+            },
+            "targeted_refinement": {
+                "label": "定向优化", "icon": "build", "color": "orange",
+                "dot": "bg-orange-400", "text": "text-orange-700",
+            },
+            "continue_search": {
+                "label": "继续搜索", "icon": "search", "color": "blue",
+                "dot": "bg-blue-400", "text": "text-blue-700",
+            },
+        }.get(action, {
+            "label": action or "进行中", "icon": "hourglass_top", "color": "indigo",
+            "dot": "bg-indigo-500", "text": "text-indigo-700",
+        })
+
     def _build_log_section(self):
         """Build log output section."""
         with ui.card().classes("w-full shadow-md border border-gray-200"):
@@ -279,10 +308,13 @@ class ProgressPage:
             if action:
                 if action == "run":
                     ui.timer(0.1, lambda: self._start_workflow(), once=True)
+                elif action == "generate_followup":
+                    ui.timer(0.1, lambda: self._start_output_workflow(), once=True)
                 elif action == "update_knowledge":
                     ui.timer(0.1, lambda: self._start_update_knowledge(), once=True)
-                elif action == "resume":
-                    ui.timer(0.1, lambda: self._resume_from_checkpoint(), once=True)
+                elif action == "init_knowledge":
+                    ui.timer(0.1, lambda: self._start_init(), once=True)
+
             else:
                 # No action found - if workflow is idle, show idle state immediately
                 if self.runner.progress.status == WorkflowStatus.IDLE:
@@ -294,32 +326,81 @@ class ProgressPage:
     
     async def _start_workflow(self):
         """Start the research workflow."""
-        config = app.storage.user.get("research_config", {})
-        logger.debug(f"research_config: {config}")
-        domain = config.get("domain", "")
-        if not domain:
-            ui.notify("未找到研究方向，请返回首页重新输入", type="negative")
-            return
-        max_iterations = config.get("max_iterations", 10)
-        score_threshold = config.get("score_threshold", 4.0)
-        
-        await asyncio.sleep(0.5)  # Small delay for better user experience
-        started = self.runner.start(domain, max_iterations, score_threshold)
-        if started:
-            self._log(f"工作流已启动: {domain}")
-            ui.notify(f"工作流已启动: {domain}", type="positive")
-            self._update_button_states()
-        else:
-            progress = self.runner.progress
-            # 如果是错误状态，提示具体错误
-            if progress.status == WorkflowStatus.ERROR and progress.error_message:
-                ui.notify(progress.error_message, type="negative")
-                self._show_error_dialog(progress.error_message)
+        try:
+            config = app.storage.user.get("research_config", {})
+            logger.debug(f"research_config: {config}")
+            domain = config.get("domain", "")
+            if not domain:
+                self._show_idle_state()
+                ui.notify("未找到研究方向，请返回首页重新输入", type="negative")
+                return
+            max_iterations = config.get("max_iterations", 10)
+            score_threshold = config.get("score_threshold", 4.0)
+            retrieve_top_k = config.get("retrieve_top_k", 0)
+            output_mode = config.get("output_mode", "validated_idea")
+
+            await asyncio.sleep(0.5)  # Small delay for better user experience
+            started = self.runner.start(domain, max_iterations, score_threshold, retrieve_top_k, output_mode)
+            if started:
+                self._log(f"工作流已启动: {domain}")
+                ui.notify(f"工作流已启动: {domain}", type="positive")
+                self._update_ui()
+                self._update_button_states()
             else:
-                ui.notify("工作流已在运行中", type="warning")
+                progress = self.runner.progress
+                if progress.status == WorkflowStatus.ERROR and progress.error_message:
+                    self._update_ui()
+                    ui.notify(progress.error_message, type="negative")
+                    self._show_error_dialog(progress.error_message)
+                else:
+                    if progress.status == WorkflowStatus.IDLE:
+                        self._show_idle_state()
+                    ui.notify("工作流已在运行中", type="warning")
+        except Exception as e:
+            logger.exception("Failed to start workflow from progress page")
+            self._show_idle_state()
+            ui.notify(f"工作流初始化失败：{e}", type="negative")
+            self._show_error_dialog(f"工作流初始化失败：{e}")
     
+    async def _start_output_workflow(self):
+        """Start a follow-up, output-only generation seeded with an approved idea."""
+        try:
+            seed = app.storage.user.get("followup_seed")
+            if seed:
+                # One-shot: clear so a page refresh doesn't re-trigger generation.
+                try:
+                    del app.storage.user["followup_seed"]
+                except Exception:
+                    pass
+            if not seed or not (seed.get("final_idea") or seed.get("current_idea")):
+                self._show_idle_state()
+                ui.notify("未找到已验证想法，请返回结果页重试", type="negative")
+                return
+
+            await asyncio.sleep(0.5)  # Small delay for better user experience
+            started = self.runner.start_output_only(seed, output_mode="full")
+            if started:
+                self._log("后续内容生成已启动")
+                ui.notify("开始生成后续内容（提案 + 实验方案 + 代码脚手架）", type="positive")
+                self._update_ui()
+                self._update_button_states()
+            else:
+                progress = self.runner.progress
+                if progress.status == WorkflowStatus.ERROR and progress.error_message:
+                    self._update_ui()
+                    ui.notify(progress.error_message, type="negative")
+                    self._show_error_dialog(progress.error_message)
+                else:
+                    if progress.status == WorkflowStatus.IDLE:
+                        self._show_idle_state()
+                    ui.notify("已有任务在运行中", type="warning")
+        except Exception as e:
+            logger.exception("Failed to start output-only workflow from progress page")
+            self._show_idle_state()
+            ui.notify(f"后续内容生成启动失败：{e}", type="negative")
+            self._show_error_dialog(f"后续内容生成启动失败：{e}")
+
     async def _start_update_knowledge(self):
-        """Start survey-driven knowledge base update."""
         await asyncio.sleep(0.5)
         if self.runner.start_update_knowledge(limit=10):
             self._log("综述驱动知识库更新已启动")
@@ -327,33 +408,19 @@ class ProgressPage:
             self._update_button_states()
         else:
             ui.notify("更新已在运行中", type="warning")
+
+    async def _start_init(self):
+        """Start knowledge base initialization (online crawl + index)."""
+        await asyncio.sleep(0.5)
+        if self.runner.start_init(limit=50):
+            self._log("知识库初始化已启动")
+            ui.notify("知识库初始化已启动", type="positive")
+            self._update_ui()
+            self._update_button_states()
+        else:
+            ui.notify("已有任务在运行中", type="warning")
     
-    async def _resume_from_checkpoint(self):
-        """Resume workflow from a checkpoint."""
-        checkpoint_id = app.storage.user.get("resume_checkpoint")
-        if not checkpoint_id:
-            ui.notify("未指定要恢复的检查点", type="warning")
-            return
-        
-        try:
-            from ideaspark.pipeline.checkpoint_manager import CheckpointManager
-            from ideaspark.pipeline.orchestrator import ResearchOrchestrator
 
-            checkpoint_mgr = CheckpointManager()
-            state = checkpoint_mgr.load(checkpoint_id)
-
-            self._log(f"从检查点恢复: {checkpoint_id}")
-
-            orchestrator = ResearchOrchestrator()
-            result = orchestrator.resume_from_state(state)
-
-            if result:
-                self._log(f"恢复完成，输出目录: {result.get('output_dir')}")
-                ui.notify("工作流恢复完成", type="positive")
-
-        except Exception as e:
-            self._log(f"恢复失败: {e}")
-            ui.notify(f"恢复失败: {e}", type="negative")
     
     async def _pause_workflow(self):
         """Pause the workflow."""
@@ -407,6 +474,51 @@ class ProgressPage:
         """Callback for progress updates from runner."""
         pass
     
+    def _on_client_disconnect(self):
+        """Handle client disconnect: stop timer and unregister callbacks.
+        
+        Prevents 'Client has been deleted but is still being used' errors
+        when the browser tab is closed while the workflow is still running.
+        """
+        logger.info("Client disconnected, cleaning up progress page resources")
+        self._client_alive = False
+        
+        # Stop the periodic UI update timer
+        if self._timer is not None:
+            self._timer.active = False
+            self._timer = None
+        
+        # Unregister progress callback to prevent further calls
+        try:
+            if self._on_progress_update in self.runner._callbacks:
+                self.runner._callbacks.remove(self._on_progress_update)
+        except Exception:
+            pass
+    
+    def _safe_update_ui(self):
+        """Timer callback wrapper that checks client liveness before updating UI.
+        
+        This prevents updating UI components after the client has disconnected,
+        which would cause 'Client has been deleted' crashes.
+        """
+        if not self._client_alive:
+            return
+        
+        try:
+            self._update_ui()
+        except Exception as e:
+            # If the client was deleted between our check and the UI update,
+            # catch the error and mark the client as dead
+            error_str = str(e)
+            if "deleted" in error_str.lower() or "client" in error_str.lower():
+                logger.warning(f"Client appears deleted during UI update: {e}")
+                self._client_alive = False
+                if self._timer is not None:
+                    self._timer.active = False
+                    self._timer = None
+            else:
+                logger.error(f"UI update error: {e}")
+    
     def _infer_phase_from_runner(self) -> WorkflowPhase:
         """根据 runner 的进度信息推断实际工作流阶段。"""
         progress = self.runner.progress
@@ -431,8 +543,11 @@ class ProgressPage:
         if any(kw in step_lower for kw in ["规划", "plan", "proposal", "scaffold", "脚手架", "方案"]):
             return WorkflowPhase.PHASE2_PLANNING
         
-        # 阶段一关键词
-        if any(kw in step_lower for kw in ["构思", "ideation", "idea", "painpoint", "novelty", "review", "feasibility"]):
+        # 阶段一关键词（包含验证系统节点）
+        if any(kw in step_lower for kw in [
+            "构思", "ideation", "idea", "painpoint", "novelty", "review", "feasibility",
+            "验证", "断言", "优化", "verification", "claims", "refine",
+        ]):
             return WorkflowPhase.PHASE1_IDEATION
         
         # 如果有迭代历史但没有明确阶段信息，默认阶段一
@@ -500,9 +615,16 @@ class ProgressPage:
         if self.progress_bar:
             self.progress_bar.value = progress.progress_percent / 100.0
         
-        # Update iteration label
+        # Update iteration label - show verification round when in verification phase
         if hasattr(self, "iteration_label"):
-            self.iteration_label.text = f"迭代: {progress.iteration} / {progress.max_iterations}"
+            if progress.verification_round > 0:
+                self.iteration_label.text = (
+                    f"验证轮次: {progress.verification_round}/{progress.verification_max_rounds}"
+                )
+            elif progress.iteration > 0:
+                self.iteration_label.text = f"迭代: {progress.iteration} / {progress.max_iterations}"
+            else:
+                self.iteration_label.text = "准备中..."
         
         # Update phase highlighting with animation
         # 使用推断的阶段而不是 runner 报告的阶段
@@ -517,57 +639,56 @@ class ProgressPage:
             WorkflowPhase.PHASE2_PLANNING: "实验规划",
         }
         current_phase = phase_map.get(inferred_phase)
-        
+
+        # Run depth — shallow modes never execute phase 2 (实验规划)
+        mode_labels = {
+            "fast_preview": "快速预览",
+            "validated_idea": "验证想法",
+            "proposal": "含研究提案",
+            "full": "完整流程",
+        }
+        output_mode = getattr(progress, "output_mode", "validated_idea")
+        phase2_runs = output_mode in ("full",)
+        if hasattr(self, "mode_badge"):
+            label = mode_labels.get(output_mode)
+            if label and progress.status != WorkflowStatus.IDLE:
+                self.mode_badge.text = f"深度: {label}"
+                self.mode_badge.set_visibility(True)
+            else:
+                self.mode_badge.set_visibility(False)
+
         # 确定已完成的阶段
         completed_phases = set()
         if inferred_phase in [WorkflowPhase.PHASE2_PLANNING, WorkflowPhase.COMPLETED]:
             completed_phases.add("phase1")
         if inferred_phase == WorkflowPhase.COMPLETED:
-            completed_phases.add("phase2")
-        
+            completed_phases.add("phase1")
+            if phase2_runs:
+                completed_phases.add("phase2")
+
         for phase_id, card in self.phase_labels.items():
+            # Phase 2 is not part of shallow runs — render it as inactive/skipped
+            if phase_id == "phase2" and not phase2_runs:
+                card.classes(remove="bg-blue-50 border-blue-400 border-2 bg-green-50 border-green-300",
+                           add="bg-gray-50 border-gray-200 opacity-50")
+                continue
             if phase_id == current_phase:
                 # 当前阶段 - 蓝色高亮
-                card.classes(remove="bg-white border-gray-200 bg-green-50 border-green-300", 
+                card.classes(remove="bg-white border-gray-200 bg-green-50 border-green-300 bg-gray-50 opacity-50",
                            add="bg-blue-50 border-blue-400 border-2")
             elif phase_id in completed_phases:
                 # 已完成的阶段 - 绿色标记
-                card.classes(remove="bg-white border-gray-200 bg-blue-50 border-blue-400 border-2", 
+                card.classes(remove="bg-white border-gray-200 bg-blue-50 border-blue-400 border-2 bg-gray-50 opacity-50",
                            add="bg-green-50 border-green-300")
             else:
                 # 未开始的阶段 - 默认样式
-                card.classes(remove="bg-blue-50 border-blue-400 border-2 bg-green-50 border-green-300", 
+                card.classes(remove="bg-blue-50 border-blue-400 border-2 bg-green-50 border-green-300 bg-gray-50 opacity-50",
                            add="bg-white border-gray-200")
         
-        # Update phase detail label
-        if hasattr(self, "phase_detail_label"):
-            self.phase_detail_label.text = phase_name_map.get(progress.phase, "-")
-        
-        # Update iteration timeline
-        self._update_iteration_timeline(progress)
-        
-        # Update current iteration details
-        if progress.current_idea:
-            idea_title = progress.current_idea.get("title", "-")
-            # Let CSS line-clamp-2 handle overflow; no manual truncation needed
-            self.idea_label.text = idea_title
-        
-        if progress.current_review:
-            score = progress.current_review.get("score", "-")
-            decision = progress.current_review.get("decision", "-")
-            self.score_label.text = f"{score}" if score != "-" else "-"
-            
-            decision_map = {"accept": "接受", "reject": "拒绝", "revise": "修改"}
-            self.decision_label.text = decision_map.get(decision, decision)
-            
-            # Color coding for decision - pill badge style with background
-            if decision == "accept":
-                self.decision_label.classes(remove="text-red-500 text-gray-500 bg-red-50 bg-gray-100", add="text-green-700 bg-green-100")
-            elif decision == "reject":
-                self.decision_label.classes(remove="text-green-500 text-gray-500 bg-green-100 bg-gray-100", add="text-red-600 bg-red-50")
-            else:
-                self.decision_label.classes(remove="text-green-500 text-red-500 bg-green-100 bg-red-50", add="text-gray-500 bg-gray-100")
-        
+        # Update idea-iteration journey (outer loop) then verification (inner loop)
+        self._update_attempt_section(progress)
+        self._update_verification_section(progress)
+
         # Update logs
         for log in progress.logs[-10:]:
             if log not in getattr(self, "_shown_logs", set()):
@@ -578,315 +699,373 @@ class ProgressPage:
         
         # Update button states
         self._update_button_states()
-    
-    def _show_view(self, view_type: str):
-        """Switch between card and table view."""
-        self.current_view = view_type
-        
-        if view_type == "card":
-            self.card_view_container.set_visibility(True)
-            self.table_view_container.set_visibility(False)
-            # Update button styles
-            self.card_view_btn.props("color=primary")
-            self.table_view_btn.props("color=default")
-        else:
-            self.card_view_container.set_visibility(False)
-            self.table_view_container.set_visibility(True)
-            # Update button styles
-            self.card_view_btn.props("color=default")
-            self.table_view_btn.props("color=primary")
-            # Update table content
-            self._update_table_view()
-    
-    def _update_table_view(self):
-        """Update the table view with iteration history data."""
-        if not self.table_view_container:
-            return
-        
-        progress = self.runner.progress
-        
-        # Clear existing content
-        self.table_view_container.clear()
-        
-        with self.table_view_container:
-            # Check if we have data
-            if not progress.iteration_history and progress.status == WorkflowStatus.IDLE:
-                ui.label("暂无迭代记录，等待工作流启动...").classes(
-                    "text-gray-400 text-sm w-full text-center py-8"
-                )
-                return
-            
-            # Prepare table columns
-            columns = [
-                {"name": "index", "label": "#", "field": "index", "align": "center", "sortable": True},
-                {"name": "painpoint", "label": "痛点", "field": "painpoint", "align": "left"},
-                {"name": "idea", "label": "想法", "field": "idea_title", "align": "left"},
-                {"name": "score", "label": "评分", "field": "score", "align": "center", "sortable": True},
-                {"name": "feasibility", "label": "可行性", "field": "feasibility_score", "align": "center", "sortable": True},
-                {"name": "decision", "label": "决策", "field": "decision", "align": "center"},
-            ]
-            
-            # Prepare table rows
-            rows = []
-            for iter_info in progress.iteration_history:
-                # Get painpoint description
-                painpoint = iter_info.get("painpoint") or "-"
-                if isinstance(painpoint, dict):
-                    painpoint = painpoint.get("description") or "-"
-                
-                idea_title_raw = iter_info.get("idea_title") or "N/A"
-                score_val = iter_info.get("score")
-                feasibility_val = iter_info.get("feasibility_score")
-                
-                row = {
-                    "index": iter_info.get("index", 0),
-                    "painpoint": str(painpoint)[:30] + "..." if len(str(painpoint)) > 30 else str(painpoint),
-                    "idea_title": idea_title_raw[:40] + "..." if len(idea_title_raw) > 40 else idea_title_raw,
-                    "score": f"{score_val:.1f}" if score_val else "--",
-                    "feasibility_score": f"{feasibility_val:.1f}" if feasibility_val else "--",
-                    "decision": iter_info.get("decision") or "未知",
-                }
-                rows.append(row)
-            
-            # Add current running iteration if any
-            if progress.status == WorkflowStatus.RUNNING and progress.iteration > 0:
-                current_in_history = any(
-                    i["index"] == progress.iteration for i in progress.iteration_history
-                )
-                if not current_in_history:
-                    rows.append({
-                        "index": progress.iteration,
-                        "painpoint": "-",
-                        "idea_title": progress.current_idea.get("title", "生成中...") if progress.current_idea else "生成中...",
-                        "score": "-",
-                        "feasibility_score": "-",
-                        "decision": "running",
-                    })
-            
-            # Create table with row styling
-            table = ui.table(
-                columns=columns,
-                rows=rows,
-                row_key="index"
-            ).classes("w-full")
-            
-            # Apply row styling based on decision
-            table.props("dense")
-            
-            # Add CSV export button
-            with ui.row().classes("w-full justify-end mt-3"):
-                ui.button(
-                    "导出 CSV",
-                    icon="download",
-                    on_click=lambda: self._export_csv(rows)
-                ).props("flat dense").classes("text-primary")
-    
-    async def _export_csv(self, rows: list):
-        """Export iteration history to CSV file (with save dialog)."""
-        try:
-            output = io.StringIO()
-            writer = csv.writer(output)
-            
-            # Write header
-            writer.writerow(["#", "痛点", "想法", "评分", "可行性", "决策"])
-            
-            # Write data
-            for row in rows:
-                writer.writerow([
-                    row["index"],
-                    row["painpoint"],
-                    row["idea_title"],
-                    row["score"],
-                    row["feasibility_score"],
-                    row["decision"],
-                ])
-            
-            csv_bytes = output.getvalue().encode("utf-8-sig")
-            output.close()
-            
-            default_name = "iteration_history.csv"
 
-            # 使用 tkinter 弹出“另存为”对话框（避免 pywebview 多进程 pickle 问题）
-            def _ask_save_path() -> str:
-                try:
-                    import tkinter as tk
-                    from tkinter import filedialog
-                    root = tk.Tk()
-                    root.withdraw()
-                    root.attributes("-topmost", True)
-                    path = filedialog.asksaveasfilename(
-                        title="导出 CSV",
-                        initialfile=default_name,
-                        defaultextension=".csv",
-                        filetypes=[("CSV", "*.csv"), ("所有文件", "*.*")],
+    def _update_attempt_section(self, progress: ProgressInfo):
+        """Render the outer generate→evaluate→regenerate loop as a timeline."""
+        if not hasattr(self, "attempt_card"):
+            return
+
+        attempts = progress.attempt_history
+        if not attempts:
+            self.attempt_card.set_visibility(False)
+            return
+
+        self.attempt_card.set_visibility(True)
+
+        # Count only the attempts that actually produced/are producing an idea.
+        total = len(attempts)
+        accepted = sum(1 for a in attempts if a.get("verdict") == "accepted")
+        rejected = sum(1 for a in attempts if a.get("verdict") == "rejected")
+        label = f"尝试 {total}"
+        if rejected:
+            label += f" · 淘汰 {rejected}"
+        if accepted:
+            label += f" · 通过 {accepted}"
+        self.attempt_count_label.text = label
+
+        self.attempt_timeline_container.clear()
+        with self.attempt_timeline_container:
+            for i, attempt in enumerate(attempts):
+                self._build_attempt_node(attempt, is_last=(i == total - 1))
+
+    def _build_attempt_node(self, attempt: dict, is_last: bool):
+        """One idea attempt: generated → evaluated → accepted/rejected, with the
+        rejection gate + reason and a 'rethink' link into the next attempt."""
+        verdict = attempt.get("verdict", "pending")
+        stage = attempt.get("stage", "generating")
+        idea_title = attempt.get("idea_title", "") or "（构思中…）"
+        painpoint = attempt.get("painpoint", "")
+        reject_stage = attempt.get("reject_stage", "")
+        reason = attempt.get("reason", "")
+        attempt_num = attempt.get("attempt", 0)
+
+        if verdict == "accepted":
+            dot, badge_color, badge_text = "bg-green-500 shadow-sm", "green", "通过验证"
+        elif verdict == "rejected":
+            dot, badge_color, badge_text = "bg-red-400 shadow-sm", "red", "已淘汰"
+        else:
+            dot, badge_color, badge_text = (
+                "bg-amber-400 shadow-sm animate-pulse", "amber", "评审中",
+            )
+
+        with ui.row().classes("w-full gap-3 items-stretch flex-nowrap"):
+            # Left rail: dot + connector
+            with ui.column().classes("items-center flex-none w-6 gap-0"):
+                ui.element("div").classes(f"w-4 h-4 rounded-full {dot} mt-1")
+                if not is_last:
+                    ui.element("div").classes("w-0.5 flex-1 bg-gray-200 my-1 min-h-[16px]")
+
+            # Right: attempt card
+            border = {
+                "accepted": "border-green-200 bg-green-50/40",
+                "rejected": "border-red-200 bg-red-50/30",
+            }.get(verdict, "border-amber-200 bg-amber-50/30")
+            with ui.column().classes(
+                f"flex-1 min-w-0 border {border} rounded-lg p-3 mb-2 gap-1"
+            ):
+                with ui.row().classes("items-center gap-2 w-full flex-wrap"):
+                    ui.label(f"想法 #{attempt_num}").classes(
+                        "text-sm font-bold text-gray-700"
                     )
-                    root.destroy()
-                    return path or ""
-                except Exception:
-                    return ""
+                    ui.badge(badge_text).props(f"color={badge_color}")
+                    # Stage progression hint for in-flight attempts
+                    if verdict == "pending":
+                        stage_text = {
+                            "generating": "正在生成想法",
+                            "screening": "L0 新颖性筛查",
+                            "verifying": "L1/L2 验证中",
+                            "auditing": "L3 终审中",
+                        }.get(stage, "")
+                        if stage_text:
+                            ui.label(stage_text).classes(
+                                "text-xs text-amber-600 animate-pulse"
+                            )
 
-            import asyncio
-            path = await asyncio.to_thread(_ask_save_path)
+                ui.label(idea_title).classes(
+                    "text-sm font-medium text-gray-800 line-clamp-2"
+                )
+                if painpoint:
+                    ui.label(f"针对痛点: {painpoint}").classes(
+                        "text-xs text-gray-400 line-clamp-1"
+                    )
 
-            if not path:
-                ui.notify("已取消导出", type="info")
+                # Rejection detail — the "why it didn't pass" that drives a rethink
+                if verdict == "rejected" and (reject_stage or reason):
+                    with ui.row().classes("items-start gap-1 mt-1 flex-nowrap"):
+                        ui.icon("close", size="xs").classes("text-red-500 mt-0.5")
+                        with ui.column().classes("gap-0 min-w-0"):
+                            if reject_stage:
+                                ui.label(f"在「{reject_stage}」被否决").classes(
+                                    "text-xs text-red-600 font-medium"
+                                )
+                            if reason:
+                                ui.label(reason).classes(
+                                    "text-xs text-gray-500 line-clamp-2"
+                                )
+                    if not is_last:
+                        ui.label("→ 换个角度重新构思").classes(
+                            "text-xs text-amber-600 mt-1 font-medium"
+                        )
+                elif verdict == "accepted":
+                    ui.label("→ 进入实验规划与方案生成").classes(
+                        "text-xs text-green-600 mt-1 font-medium"
+                    )
+
+    def _update_verification_section(self, progress: ProgressInfo):
+        """Update the iterative-review timeline."""
+        if not hasattr(self, "verification_card"):
+            return
+
+        # Show/hide the card based on whether verification has started
+        has_verification = (
+            progress.verification_round > 0
+            or progress.verification_history
+            or progress.verification_status
+        )
+
+        if not has_verification:
+            self.verification_card.set_visibility(False)
+            return
+
+        self.verification_card.set_visibility(True)
+
+        # Idea under review
+        if progress.current_idea:
+            self.idea_label.text = progress.current_idea.get("title", "-")
+
+        # Round chip
+        max_rounds = progress.verification_max_rounds
+        self.verification_round_label.text = f"轮次 {progress.verification_round}/{max_rounds}"
+
+        # Budget chip
+        remaining = progress.verification_budget_remaining
+        total = progress.verification_budget_total
+        self.verification_budget_label.text = f"预算 {remaining}/{total}"
+
+        # Status line
+        if progress.verification_status:
+            self.verification_status_label.text = progress.verification_status
+
+        # Rebuild the per-round timeline
+        self._rebuild_verification_timeline(progress)
+
+    def _rebuild_verification_timeline(self, progress: ProgressInfo):
+        """Render each verification round as a timeline node that narrates the
+        review loop: the decision reached, how confidence moved versus the prior
+        round, the weaknesses the reviewer caught, and what happened next."""
+        if not hasattr(self, "verification_timeline_container"):
+            return
+
+        history = progress.verification_history
+
+        # Guard against the 1s UI timer destroying user interaction state: the
+        # timeline is rebuilt from scratch (clear() + recreate) on every tick, so
+        # any open ui.expansion ("查看本轮发现") would snap shut within a second.
+        # Only rebuild when the data that drives the timeline actually changed.
+        signature = self._verification_timeline_signature(progress)
+        if signature == getattr(self, "_verification_timeline_sig", None):
+            return
+        self._verification_timeline_sig = signature
+
+        self.verification_timeline_container.clear()
+
+        with self.verification_timeline_container:
+            if not history:
+                ui.label("等待第一轮审阅...").classes("text-gray-400 text-sm py-2")
                 return
 
-            try:
-                from pathlib import Path as _Path
-                _Path(path).write_bytes(csv_bytes)
-                ui.notify(f"已保存到: {path}", type="positive")
-            except Exception as e:
-                logger.error(f"Write CSV failed: {e}")
-                # 写入失败时回退到浏览器下载
-                ui.download(csv_bytes, default_name)
-                ui.notify("文件写入失败，已触发浏览器下载", type="warning")
-        except Exception as e:
-            ui.notify(f"导出失败: {e}", type="negative")
-    
-    def _update_iteration_timeline(self, progress: ProgressInfo):
-        """Update the iteration timeline visualization."""
-        if not self.timeline_container:
-            return
-        
-        # Hide empty label if we have iterations
-        if progress.iteration_history or progress.status != WorkflowStatus.IDLE:
-            if hasattr(self, "empty_timeline_label") and self.empty_timeline_label:
-                self.empty_timeline_label.visible = False
-        
-        # Clear and rebuild timeline (card view)
-        self.timeline_container.clear()
-        
-        with self.timeline_container:
-            for iter_info in progress.iteration_history:
-                self._create_iteration_card(iter_info, is_current=False)
-            
-            # Add current running iteration if any
-            if progress.status == WorkflowStatus.RUNNING and progress.iteration > 0:
-                # Check if current iteration already in history
-                current_in_history = any(
-                    i["index"] == progress.iteration for i in progress.iteration_history
+            # Index overturn events by round so each node can show what was caught.
+            events_by_round: dict = {}
+            for e in progress.overturn_events:
+                events_by_round.setdefault(e.get("round"), []).append(e)
+
+            for i, record in enumerate(history):
+                confidence = record.get("confidence", 0)
+                action = record.get("action", "")
+                round_num = record.get("round", i + 1)
+                evidence = record.get("evidence_count", 0)
+                prev_conf = history[i - 1].get("confidence", 0) if i > 0 else None
+                is_last = i == len(history) - 1
+                style = self._decision_style(action)
+                round_events = events_by_round.get(round_num, [])
+
+                self._build_timeline_node(
+                    round_num=round_num,
+                    style=style,
+                    confidence=confidence,
+                    prev_conf=prev_conf,
+                    evidence=evidence,
+                    events=round_events,
+                    is_last=is_last and not self._is_round_in_progress(progress),
                 )
-                if not current_in_history:
-                    self._create_iteration_card({
-                        "index": progress.iteration,
-                        "idea_title": progress.current_idea.get("title", "生成中...") if progress.current_idea else "生成中...",
-                        "score": 0,
-                        "decision": "pending",
-                        "status": "running"
-                    }, is_current=True)
-        
-        # Update table view if it's currently visible
-        if self.current_view == "table" and self.table_view_container:
-            self._update_table_view()
-    
-    def _create_iteration_card(self, iter_info: dict, is_current: bool = False):
-        """Create a single iteration card with expandable details."""
-        index = iter_info.get("index", 0)
-        idea_title = iter_info.get("idea_title") or "N/A"
-        score = iter_info.get("score") or 0
-        decision = iter_info.get("decision") or "未知"
-        status = iter_info.get("status") or "completed"
-        
-        # Extended data with fallback
-        hypothesis = iter_info.get("idea_hypothesis") or ""
-        key_components = iter_info.get("idea_key_components") or []
-        painpoint = iter_info.get("painpoint") or "N/A"
-        novelty_score = iter_info.get("novelty_score") or 0.0
-        review_comments = iter_info.get("review_comments") or ""
-        review_strengths = iter_info.get("review_strengths") or []
-        review_weaknesses = iter_info.get("review_weaknesses") or []
-        review_suggestions = iter_info.get("review_suggestions") or []
-        feasibility_score = iter_info.get("feasibility_score") or 0.0
-        feasibility_analysis = iter_info.get("feasibility_analysis") or ""
-        decision_reasons = iter_info.get("decision_reasons") or []
-        
-        # Display title (CSS line-clamp handles overflow)
-        display_title = idea_title
-        
-        # Determine card style based on status
-        if is_current or status == "running":
-            card_classes = "p-3 min-w-44 max-w-72 bg-blue-50 border border-blue-300 rounded-lg shadow-sm border-l-4 border-l-blue-500"
-            icon_name = "sync"
-            icon_color = "text-blue-500"
-        elif decision == "accept":
-            card_classes = "p-3 min-w-44 max-w-72 bg-green-50 border border-green-300 rounded-lg shadow-sm border-l-4 border-l-green-500"
-            icon_name = "check_circle"
-            icon_color = "text-green-500"
-        elif decision == "reject":
-            card_classes = "p-3 min-w-44 max-w-72 bg-red-50 border border-red-300 rounded-lg shadow-sm border-l-4 border-l-red-500"
-            icon_name = "cancel"
-            icon_color = "text-red-500"
-        else:
-            card_classes = "p-3 min-w-44 max-w-72 bg-gray-50 border border-gray-300 rounded-lg shadow-sm border-l-4 border-l-gray-400"
-            icon_name = "help"
-            icon_color = "text-gray-500"
-        
-        with ui.card().classes(card_classes):
-            # Header row
-            with ui.row().classes("items-center gap-2"):
-                ui.icon(icon_name, size="sm").classes(icon_color)
-                ui.label(f"#{index}").classes("text-xs font-bold")
-            
-            ui.label(display_title).classes("text-xs line-clamp-2 mt-2")
-            
-            # Score row
-            if score > 0:
-                with ui.row().classes("items-center gap-1 mt-2"):
-                    ui.icon("star", size="xs").classes("text-yellow-500")
-                    ui.label(f"{score:.1f}").classes("text-xs font-medium")
-                    if novelty_score > 0:
-                        ui.label(f"新颖: {novelty_score:.1f}").classes("text-xs text-purple-500 ml-1")
-                    if feasibility_score > 0:
-                        ui.label(f"可行: {feasibility_score:.1f}").classes("text-xs text-blue-500 ml-1")
-            
-            # Expandable details (only if we have extended data and not running)
-            has_details = any([hypothesis, review_comments, review_strengths, 
-                              review_weaknesses, review_suggestions, decision_reasons,
-                              key_components, painpoint, feasibility_analysis])
-            
-            if has_details and status != "running":
-                with ui.expansion("详情", icon="info").classes("w-full mt-2 text-xs"):
-                    # Hypothesis
-                    if hypothesis:
-                        ui.label("假设").classes("text-xs font-bold text-gray-600 mt-1")
-                        ui.label(hypothesis[:200] + ("..." if len(hypothesis) > 200 else "")).classes("text-xs text-gray-500")
-                    
-                    # Key components
-                    if key_components:
-                        ui.label("关键组件").classes("text-xs font-bold text-gray-600 mt-1")
-                        for comp in key_components[:5]:
-                            comp_text = comp if isinstance(comp, str) else str(comp)
-                            ui.label(f"• {comp_text[:80]}").classes("text-xs text-gray-500")
-                    
-                    # Review strengths
-                    if review_strengths:
-                        ui.label("优势").classes("text-xs font-bold text-green-600 mt-1")
-                        for s in review_strengths[:3]:
-                            s_text = s if isinstance(s, str) else str(s)
-                            ui.label(f"✓ {s_text[:100]}").classes("text-xs text-green-500")
-                    
-                    # Review weaknesses
-                    if review_weaknesses:
-                        ui.label("劣势").classes("text-xs font-bold text-red-600 mt-1")
-                        for w in review_weaknesses[:3]:
-                            w_text = w if isinstance(w, str) else str(w)
-                            ui.label(f"✗ {w_text[:100]}").classes("text-xs text-red-500")
-                    
-                    # Review suggestions
-                    if review_suggestions:
-                        ui.label("建议").classes("text-xs font-bold text-blue-600 mt-1")
-                        for sg in review_suggestions[:3]:
-                            sg_text = sg if isinstance(sg, str) else str(sg)
-                            ui.label(f"→ {sg_text[:100]}").classes("text-xs text-blue-500")
-                    
-                    # Decision reasons
-                    if decision_reasons:
-                        ui.label("决策原因").classes("text-xs font-bold text-gray-600 mt-1")
-                        for r in decision_reasons[:3]:
-                            r_text = r if isinstance(r, str) else str(r)
-                            ui.label(f"• {r_text[:100]}").classes("text-xs text-gray-500")
-    
+
+            # If a new round is mid-flight (not yet decided), append a live node.
+            if self._is_round_in_progress(progress):
+                self._build_timeline_node(
+                    round_num=progress.verification_round + 1,
+                    style=self._decision_style(""),
+                    confidence=None,
+                    prev_conf=history[-1].get("confidence", 0) if history else None,
+                    evidence=None,
+                    events=[],
+                    is_last=True,
+                    in_progress=True,
+                )
+
+    def _verification_timeline_signature(self, progress: ProgressInfo) -> tuple:
+        """Build a hashable signature of everything the timeline renders.
+
+        Used to skip the destructive clear()+rebuild when nothing changed, so an
+        expansion the user opened isn't torn down on the next 1s timer tick.
+        """
+        history = progress.verification_history or []
+        hist_sig = tuple(
+            (
+                r.get("round"),
+                r.get("confidence"),
+                r.get("action"),
+                r.get("evidence_count"),
+            )
+            for r in history
+        )
+        events_sig = tuple(
+            (
+                e.get("round"),
+                e.get("verdict_status"),
+                e.get("statement"),
+                e.get("decision_changed"),
+            )
+            for e in (progress.overturn_events or [])
+        )
+        # The live (in-progress) node appears/disappears based on this flag.
+        return (hist_sig, events_sig, self._is_round_in_progress(progress))
+
+    def _is_round_in_progress(self, progress: ProgressInfo) -> bool:
+        """True when a verification round is actively running but undecided."""
+        current_step = progress.current_step or ""
+        is_verifying = any(kw in current_step for kw in ["验证", "断言", "优化"])
+        if not is_verifying or not progress.verification_history:
+            return False
+        latest_action = progress.verification_history[-1].get("action", "")
+        return latest_action not in ("accept", "reject")
+
+    def _build_timeline_node(
+        self,
+        round_num: int,
+        style: dict,
+        confidence,
+        prev_conf,
+        evidence,
+        events: list,
+        is_last: bool,
+        in_progress: bool = False,
+    ):
+        """Render one round of the timeline: a colored dot + connecting rail on
+        the left, a narrative card on the right."""
+        with ui.row().classes("w-full gap-3 items-stretch flex-nowrap"):
+            # Left rail: dot + vertical connector
+            with ui.column().classes("items-center flex-none w-6 gap-0"):
+                dot_extra = "animate-pulse ring-2 ring-blue-200" if in_progress else "shadow-sm"
+                ui.element("div").classes(
+                    f"w-4 h-4 rounded-full {style['dot']} {dot_extra} mt-1"
+                )
+                if not is_last:
+                    # Connector line down to the next node
+                    ui.element("div").classes("w-0.5 flex-1 bg-gray-200 my-1 min-h-[12px]")
+
+            # Right: the round's story
+            card_border = "border-gray-200" if not events else "border-orange-200"
+            card_bg = "bg-white" if not events else "bg-orange-50/40"
+            with ui.column().classes(
+                f"flex-1 min-w-0 border {card_border} {card_bg} rounded-lg p-3 mb-2 gap-1"
+            ):
+                # Header: round number + decision + confidence movement
+                with ui.row().classes("items-center gap-2 w-full flex-wrap"):
+                    ui.label(f"第 {round_num} 轮").classes("text-sm font-bold text-gray-700")
+                    ui.badge(style["label"]).props(f"color={style['color']}")
+
+                    if in_progress:
+                        ui.label("审阅中...").classes("text-xs text-blue-500 animate-pulse")
+                    elif confidence is not None:
+                        # Confidence value + delta vs previous round
+                        ui.label(f"置信度 {confidence:.2f}").classes(
+                            f"text-sm font-semibold {style['text']}"
+                        )
+                        if prev_conf is not None:
+                            delta = confidence - prev_conf
+                            if abs(delta) >= 0.005:
+                                if delta > 0:
+                                    ui.label(f"↑{delta:.2f}").classes(
+                                        "text-xs font-bold text-green-600"
+                                    )
+                                else:
+                                    ui.label(f"↓{abs(delta):.2f}").classes(
+                                        "text-xs font-bold text-red-500"
+                                    )
+                        if evidence:
+                            ui.label(f"· {evidence} 条证据").classes("text-xs text-gray-400")
+
+                # Weaknesses caught this round (the heart of "iterative review")
+                if events:
+                    refuted = sum(1 for e in events if e.get("verdict_status") == "refuted")
+                    partial = sum(
+                        1 for e in events if e.get("verdict_status") == "partial_overlap"
+                    )
+                    summary_bits = []
+                    if refuted:
+                        summary_bits.append(f"{refuted} 条断言被证伪")
+                    if partial:
+                        summary_bits.append(f"{partial} 条部分存疑")
+                    decision_changed = any(e.get("decision_changed") for e in events)
+
+                    with ui.row().classes("items-center gap-2 mt-1 flex-wrap"):
+                        ui.icon("warning_amber", size="xs").classes("text-orange-500")
+                        ui.label("审阅发现：" + "，".join(summary_bits)).classes(
+                            "text-xs text-orange-700 font-medium"
+                        )
+                        if decision_changed:
+                            ui.badge("自我推翻").props("color=purple")
+
+                    # Detail of each caught claim, folded to keep the node compact
+                    with ui.expansion("查看本轮发现", icon="search").classes(
+                        "w-full mt-1 text-xs"
+                    ):
+                        for e in events[:6]:
+                            statement = e.get("statement", "")
+                            weakness = e.get("weakness", "")
+                            source = e.get("contradiction_source", "")
+                            status = e.get("verdict_status", "")
+                            tag = "被证伪" if status == "refuted" else "部分存疑"
+                            tag_color = "text-red-600" if status == "refuted" else "text-orange-600"
+                            with ui.column().classes("w-full gap-0.5 mb-2 border-l-2 border-orange-300 pl-2"):
+                                if statement:
+                                    ui.label(f"[{tag}] {statement}").classes(
+                                        f"text-xs {tag_color} font-medium line-clamp-2"
+                                    )
+                                if weakness:
+                                    ui.label(f"弱点: {weakness}").classes(
+                                        "text-xs text-gray-600 line-clamp-2"
+                                    )
+                                if source:
+                                    ui.label(f"反证来源: {source}").classes(
+                                        "text-xs text-gray-400"
+                                    )
+
+                # What the system did next (the "loop closes" line)
+                if not in_progress:
+                    raw = {
+                        "接受": "accept", "拒绝": "reject",
+                        "定向优化": "targeted_refinement", "继续搜索": "continue_search",
+                    }.get(style["label"], "")
+                    next_action_text = {
+                        "accept": "→ 置信度达标，接受该想法",
+                        "reject": "→ 多轮验证仍未通过，拒绝该想法",
+                        "targeted_refinement": "→ 针对薄弱断言定向优化想法，进入下一轮",
+                        "continue_search": "→ 扩大检索范围补充证据，进入下一轮",
+                    }.get(raw, "")
+                    if next_action_text:
+                        ui.label(next_action_text).classes("text-xs text-gray-500 mt-1")
+
     def _update_button_states(self):
         """Update control button states based on workflow status."""
         status = self.runner.progress.status

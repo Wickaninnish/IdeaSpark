@@ -154,7 +154,7 @@ class PaperCrawler:
                 if isinstance(client, SemanticScholarClient):
                     for query in survey_queries[:8]:  # Limit queries to avoid rate limits
                         try:
-                            year_filter = f"{self.settings.paper_year_start}-{self.settings.paper_year_end}"
+                            year_filter = f"{self.settings.paper_year_start}-{self.settings.effective_paper_year_end}"
                             papers = client.search_papers(
                                 query=query,
                                 limit=min(limit * 2, 20),
@@ -219,7 +219,7 @@ class PaperCrawler:
             Number of papers indexed
         """
         year_start = year_start or self.settings.paper_year_start
-        year_end = year_end or self.settings.paper_year_end
+        year_end = year_end or self.settings.effective_paper_year_end
     
         clients = self._get_search_clients()
     

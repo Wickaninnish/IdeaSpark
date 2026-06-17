@@ -83,6 +83,16 @@ class EvidenceAligner:
             "evidence_per_claim": len(all_evidence) / max(len(claims), 1),
         }
 
+    # H3c: relation types that represent overlapping / related work. Previously
+    # only PRIOR_ART was considered, which let an LLM zero out novelty overlap
+    # simply by tagging overlapping work as "supports"/"neutral". We now weight
+    # all overlap-bearing relation types (prior_art highest).
+    _OVERLAP_RELATION_WEIGHTS = {
+        RelationType.PRIOR_ART: 1.0,
+        RelationType.SUPPORTS: 0.85,
+        RelationType.NEUTRAL: 0.6,
+    }
+
     def _compute_semantic_overlap(
         self,
         claims: list[Claim],
@@ -90,10 +100,14 @@ class EvidenceAligner:
         idea: Optional[IdeaProposal] = None,
     ) -> float:
         """Compute semantic overlap between idea/claims and evidence.
-        
+
         Uses embedding similarity to measure how much the evidence
         semantically overlaps with the research claims.
-        
+
+        H3c: considers prior_art + supports + neutral evidence (not just the
+        exact "prior_art" enum), weighting prior_art highest, so overlapping
+        work tagged with a different relation still counts against novelty.
+
         Returns:
             Float 0-1, where 1 means complete semantic overlap (bad for novelty)
         """
@@ -109,20 +123,22 @@ class EvidenceAligner:
 
             idea_emb = self.embedding_model.encode(idea_text, normalize_embeddings=True)
 
-            # Compute max similarity across all evidence
-            max_similarities = []
+            # Compute weighted max similarity across all overlap-bearing evidence
+            weighted_similarities = []
             for ev in evidence:
-                if ev.relation_type == RelationType.PRIOR_ART:
-                    ev_text = f"{ev.title} {ev.content}"
-                    ev_emb = self.embedding_model.encode(ev_text, normalize_embeddings=True)
-                    sim = float(np.dot(idea_emb, ev_emb))
-                    max_similarities.append(sim)
+                weight = self._OVERLAP_RELATION_WEIGHTS.get(ev.relation_type)
+                if weight is None:
+                    continue  # e.g. CONTRADICTS does not signal overlap
+                ev_text = f"{ev.title} {ev.content}"
+                ev_emb = self.embedding_model.encode(ev_text, normalize_embeddings=True)
+                sim = float(np.dot(idea_emb, ev_emb))
+                weighted_similarities.append(sim * weight)
 
-            if not max_similarities:
+            if not weighted_similarities:
                 return 0.0
 
-            # Return the highest prior-art similarity as overlap score
-            return max(max_similarities)
+            # Return the highest weighted overlap as the overlap score
+            return max(0.0, min(1.0, max(weighted_similarities)))
 
         except Exception as e:
             logger.warning(f"Semantic overlap computation failed: {e}")

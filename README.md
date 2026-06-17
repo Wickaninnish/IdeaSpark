@@ -4,7 +4,7 @@
 >
 > 基于迭代式多 Agent 协作，自动生成研究想法、规划实验、生成代码脚手架
 
-[![Version 1.2](https://img.shields.io/badge/version-1.2-brightgreen.svg)](https://github.com/Wickaninnish/IdeaSpark/releases)
+[![Version 1.3](https://img.shields.io/badge/version-1.3-brightgreen.svg)](https://github.com/Wickaninnish/IdeaSpark/releases)
 [![Python 3.11+](https://img.shields.io/badge/python-3.11+-blue.svg)](https://www.python.org/downloads/)
 [![LangGraph](https://img.shields.io/badge/workflow-LangGraph-orange.svg)](https://github.com/langchain-ai/langgraph)
 [![DeepSeek](https://img.shields.io/badge/LLM-DeepSeek--R1-green.svg)](https://platform.deepseek.com/)
@@ -161,7 +161,7 @@ cp .env.example .env
 # ============================================
 DEEPSEEK_API_KEY=sk-xxxxxxxxxxxxxxxxxxxxxxxx
 DEEPSEEK_BASE_URL=https://api.deepseek.com/v1
-DEEPSEEK_MODEL=deepseek-reasoner
+DEEPSEEK_MODEL=deepseek-v4-pro
 
 # ============================================
 # 推荐填写：Tavily（论文搜索，免费 1000 次/月）
@@ -223,7 +223,7 @@ DeepSeek 是整个系统的核心 LLM，**必须申请**。
 6. **复制生成的 Key**（只显示一次，务必保存）
 7. 将 Key 填入 `.env` 中的 `DEEPSEEK_API_KEY=` 后面
 
-> 💡 提示：DeepSeek 新用户有免费额度，`deepseek-reasoner` 模型效果最好，推理能力强。
+> 💡 提示：DeepSeek 新用户有免费额度，`deepseek-v4-pro` 模型效果最好，推理能力强。
 
 ---
 
@@ -347,20 +347,31 @@ IdeaSpark 采用 **LangGraph 状态机工作流** + **多 Agent 分工** 的架�
    ├─ select_painpoint      ← 从 12 个遥感痛点中智能选择
    ├─ retrieve_papers        ← 检索相关论文，存入向量库
    ├─ generate_idea          ← IdeationAgent 生成研究想法
-   ├─ check_novelty          ← 与向量库中的论文做相似度比对
-   ├─ review_idea            ← ReviewerAgent 学术质量评审
-   ├─ refine_idea ──────────┐  ← 评分不足时细化（最多3轮）
-   │   └──────────────────►│
-   ├─ check_code_feasibility ← CodeCheckerAgent 技术可行性
-   ├─ decide_next_action    ← 是否继续迭代 or 进入规划阶段
-   ├─ finalize_idea          ← 确认最终想法
-   ├─ plan_experiment        ← PlanningAgent 规划详细实验
-   ├─ generate_proposal      ← 生成研究提案 Markdown
-   ├─ generate_scaffold      ← 生成 PyTorch 代码脚手架
-   ├─ run_experiment         ← 准备实验环境
-   ├─ wait_for_user          ← 等待用户完成实际实验
-   ├─ validate_results       ← 验证实验结果格式
-   └─ parse_results          ← 解析并整理实验数据
+   │
+   ├─ [Level 0] funnel_recall   ← 召回相关先验知识
+   ├─ [Level 0] screen_idea     ← 初步筛选（pass / reject / give_up）
+   │
+   ├─ [Level 1] extract_claims  ← 提取可验证断言
+   ├─ [Level 1] fast_verify     ← 轻量级快速验证，淘汰明显弱想法
+   │     ├─ [fast_preview 模式] → finalize_idea → END
+   │     └─ [proceed] → Level 2
+   │
+   ├─ [Level 2] verify_claims   ← 多源证据深度搜索
+   ├─ [Level 2] verification_decision
+   │     ├─ accept → Level 3
+   │     ├─ conditional_accept → Level 3
+   │     ├─ refine → targeted_refine → extract_claims（循环）
+   │     ├─ search → verify_claims（追加搜索预算）
+   │     └─ reject → select_painpoint（重新开始）
+   │
+   ├─ [Level 3] final_audit     ← 最终审计（pass / reject / give_up）
+   ├─ finalize_idea             ← 确认最终想法
+   │
+   └─ [按 output_mode 分支]
+         ├─ fast_preview / validated_idea → END
+         ├─ proposal → generate_proposal → END
+         └─ full → plan_experiment → generate_scaffold → END
+                    ∥ generate_proposal → END
 ```
 
 ### 多 Agent 协作机制
@@ -448,9 +459,9 @@ IdeaSpark/
 │   │   ├── code_checker_agent.py # 代码可行性检查 Agent
 │   │   └── planning_agent.py   # 实验规划 Agent
 │   ├── graph/                  # LangGraph 工作流
-│   │   ├── workflow.py         # 工作流图定义与编译
-│   │   ├── nodes.py            # 所有工作流节点实现
-│   │   ├── edges.py            # 条件边逻辑（流程跳转判断）
+│   │   ├── workflow.py         # 工作流图定义与编译（含 output-only 子图）
+│   │   ├── nodes.py            # 所有工作流节点实现（四级漏斗：funnel_recall/screen/fast_verify/final_audit）
+│   │   ├── edges.py            # 条件边逻辑（route_screening/fast_verify/final_audit/after_finalize）
 │   │   └── state.py            # ResearchState 状态定义
 │   ├── knowledge/              # 知识库模块
 │   │   ├── vectorstore.py      # ChromaDB 向量存储
@@ -486,19 +497,18 @@ IdeaSpark/
 │   │       ├── results.py      # 结果页（产出文件浏览）
 │   │       └── settings.py     # 设置页（API Key 配置）
 │   ├── pipeline/               # 流水线编排
-│   │   ├── orchestrator.py     # 主编排器（启动/恢复工作流）
-│   │   └── checkpoint_manager.py # 断点状态保存与恢复
+│   │   └── orchestrator.py     # 主编排器（启动/恢复工作流，degraded finalize）
 │   ├── retrieval/              # 结构化检索模块（v1.1 新增）
 │   │   ├── academic.py         # 学术论文检索器
 │   │   ├── web.py              # 网页内容检索器
 │   │   ├── code.py             # 代码仓库检索器
 │   │   └── memory.py           # 研究记忆检索器
-│   ├── verification/           # 研究验证模块（v1.2 新增）
+│   ├── verification/           # 研究验证模块（v1.2 新增，v1.3 升级为四级漏斗）
 │   │   ├── claim_extractor.py  # 断言提取器
-│   │   ├── verification_agent.py # 验证 Agent（多源证据搜索）
+│   │   ├── verification_agent.py # 验证 Agent（多源证据搜索，含 grounded 标记）
 │   │   ├── evidence_aligner.py # 证据对齐器
 │   │   ├── confidence_estimator.py # 多维置信度评估
-│   │   ├── verification_planner.py # 验证决策规划器
+│   │   ├── verification_planner.py # 验证决策规划器（含 conditional_accept 路径）
 │   │   └── targeted_refiner.py # 定向改进生成器
 │   ├── config/                 # 配置管理
 │   │   ├── settings.py         # 环境变量加载与默认值
@@ -544,7 +554,7 @@ IdeaSpark/
 |------|--------|------|
 | `MAX_ITERATIONS` | `10` | 构思迭代上限，越大越容易找到高分想法，但耗时更长 |
 | `SCORE_THRESHOLD` | `4.0` | 想法通过的最低评分（1-5分），建议 3.5-4.5 |
-| `DEEPSEEK_MODEL` | `deepseek-reasoner` | 使用的模型，`deepseek-reasoner` 推理最强，`deepseek-chat` 更快更便宜 |
+| `DEEPSEEK_MODEL` | `deepseek-v4-pro` | 使用的模型，`deepseek-v4-pro` 推理最强，`deepseek-v4-flash` 更快更便宜 |
 | `PAPER_SEARCH_PROVIDER` | `auto` | 论文搜索来源，`auto` 模式会自动选最优 |
 | `EMBEDDING_MODEL` | `all-MiniLM-L6-v2` | 向量嵌入模型，首次运行会自动下载（约 80MB） |
 | `RESEARCH_DOMAIN` | `遥感图像解译` | 研究领域描述，影响论文检索和想法生成的方向（可自定义） |
@@ -569,8 +579,8 @@ SCORE_THRESHOLD=3.5
 # 减少最大迭代次数
 ideaspark run --max-iterations 3
 
-# 在 .env 中改用更便宜的模型（推理能力稍弱）
-DEEPSEEK_MODEL=deepseek-chat
+# 在 .env 中改用更便宜更快的模型（推理能力稍弱）
+DEEPSEEK_MODEL=deepseek-v4-flash
 ```
 
 ---
@@ -654,7 +664,7 @@ ideaspark resume data/checkpoints/wait_<timestamp>.json
 ### 提高想法质量
 
 - 适当增加 `MAX_ITERATIONS`（推荐 5-10）
-- 使用 `deepseek-reasoner` 模型（默认，推理能力最强）
+- 使用 `deepseek-v4-pro` 模型（默认，推理能力最强）
 - 配置 Tavily API Key，让系统检索到更多最新论文
 - 定期运行 `ideaspark update-knowledge` 更新知识库
 
@@ -679,7 +689,7 @@ ideaspark resume data/checkpoints/wait_<timestamp>.json
 
 | 组件 | 技术选型 |
 |------|----------|
-| LLM 引擎 | DeepSeek-R1（deepseek-reasoner） |
+| LLM 引擎 | DeepSeek-V4（deepseek-v4-pro） |
 | 工作流编排 | LangGraph |
 | 向量数据库 | ChromaDB |
 | 嵌入模型 | all-MiniLM-L6-v2（Sentence Transformers） |
@@ -703,6 +713,10 @@ ideaspark resume data/checkpoints/wait_<timestamp>.json
 | 自增长研究记忆 | ✅ v1.1 完成 | 避免重复探索 |
 | 混合检索（语义 + 关键词） | ✅ v1.1 完成 | 提升召回率 |
 | 研究验证系统（Verification Runtime） | ✅ v1.2 完成 | 基于证据的多轮验证 |
+| 四级漏斗验证架构 | ✅ v1.3 完成 | Level 0-3 递进筛选，早期淘汰低质想法 |
+| 输出模式控制（Output Mode） | ✅ v1.3 完成 | fast_preview / validated_idea / proposal / full |
+| Output-Only 流 | ✅ v1.3 完成 | 已验证想法直接生成产出，跳过重复验证 |
+| 优雅降级（Degraded Finalize） | ✅ v1.3 完成 | checkpoint 恢复，保证有产出地失败 |
 | 自动论文写作 | 🚧 规划中 | IEEE TGRS 格式 LaTeX 生成 |
 | 双语论文输出 | 🚧 规划中 | 英文 + 中文版本 |
 | 智能图表生成 | 🚧 规划中 | 自动生成论文图表 |
@@ -710,6 +724,83 @@ ideaspark resume data/checkpoints/wait_<timestamp>.json
 ---
 
 ## 更新日志
+
+### v1.3（2026-06）
+
+**重大架构升级：四级漏斗验证流水线 + 输出模式控制 + 优雅降级**
+
+#### 核心变更
+
+- **统一验证路径，移除 Feature Flag**
+  - 删除 `VERIFICATION_ENABLED` 配置项，验证系统成为唯一评估路径，彻底移除旧版 LLM 打分分支
+  - 工作流不再需要双路切换，代码更简洁，行为更可预测
+
+- **四级漏斗验证架构（Multi-Level Verification Funnel）**
+  - 原有的平坦验证流程升级为 4 个递进筛选层级：
+    - **Level 0 — `funnel_recall` + `screen_idea`**：快速召回相关知识，对想法做初步筛选（pass / reject / give_up）
+    - **Level 1 — `fast_verify`**：轻量级快速验证，在耗资源的深度搜索前淘汰明显弱想法
+    - **Level 2 — `verify_claims`**：多源证据搜索的完整深度验证（保持 v1.2 行为）
+    - **Level 3 — `final_audit`**：深度验证通过后的最终审计，确认 accept / reject / give_up
+  - 新增条件边：`route_screening`、`route_fast_verify`、`route_final_audit`
+  - **效果**：低质量想法在 Level 0/1 被早期拦截，节省搜索预算；高质量想法才进入耗时的深度验证
+
+- **输出模式（Output Mode）**
+  - 新增 `output_mode` 参数，控制运行深度，按需取舍速度与产出丰富度：
+
+    | 模式 | 说明 |
+    |------|------|
+    | `fast_preview` | 仅完成 Level 1 快速验证后立即结束，适合快速探索 |
+    | `validated_idea`（默认） | 完整验证流程，输出验证通过的研究想法 |
+    | `proposal` | 在 `validated_idea` 基础上追加生成研究提案（proposal.md）|
+    | `full` | 完整流程：验证 + 提案 + 实验方案 + 代码脚手架 |
+
+- **Output-Only 流（`stream_output_only()`）**
+  - 新增 `ResearchWorkflow.stream_output_only()` 方法
+  - 支持在已验证想法的基础上单独生成后续产出（提案 / 实验方案 / 代码脚手架），无需重跑构思和验证阶段
+  - 输入 `seed_state`（含 `final_idea` 等字段），从 `finalize_idea` 节点重入工作流
+
+- **优雅降级（Degraded Finalize）**
+  - 新增 `_degraded_finalize()` 机制：当工作流因 `GraphRecursionError` 或其他异常中断时，自动从 LangGraph checkpoint 恢复 best-so-far 状态
+  - 若存在 `current_idea` 但尚未 `final_idea`，强制以 `conditional_accept` 动作收尾，保证有产出地失败
+  - 不再让迭代次数过多导致硬崩溃
+
+- **LangGraph Checkpointing 修复**
+  - 每次运行生成稳定的 `thread_id`（UUID），所有 checkpoint 写入和读取使用同一 ID
+  - 修正 `_degraded_finalize` 中之前使用硬编码 `"default"` 导致无法恢复的 bug
+  - 递归限制公式修正为按实际节点步数计算：`max_iterations × (8 + verification_max_rounds × 5) + 20`，去除了错误的 80 硬顶
+
+#### 数据模型扩展
+
+- `VerificationAction` 新增 `CONDITIONAL_ACCEPT`：证据不充分但无明确矛盾时的条件接受路径
+- `EvidenceItem` 新增 `grounded: bool` 字段：标记证据是否经过真实工具调用的文档核对（未核对证据在置信度计算中降权）
+- `Paper` 新增 `full_text_sections: dict[str, str]`：存储 PDF 解析的分章节全文，`to_document_text()` 自动纳入方法/实验/结论章节，提升向量检索质量
+- `IdeaProposal` 新增 `technical_approach: str`：构思 LLM 输出的 200-300 字详细技术方案描述
+- `ExperimentConfig.review` 和 `code_feasibility` 改为 `Optional`，兼容跳过代码可行性检查的流程
+
+#### GUI 进度追踪增强
+
+- `ProgressInfo` 新增：
+  - `output_mode`：当前运行深度
+  - `attempt_history`：外层构思循环的历程记录，每条含想法标题、当前阶段、裁决结果、拒绝原因
+  - `overturn_events`：自我推翻事件列表，记录每个被否定断言的详细信息（置信度变化、矛盾来源）
+  - `current_verification_claims`：当前轮次断言及裁决
+  - `verification_round`、`verification_budget_remaining` 等验证进度字段
+- `GUIWorkflowRunner.run()` / `stream()` 新增 `retrieve_top_k` 和 `output_mode` 参数
+- 新增 `ApplicationService` 预热机制：在后台线程提前加载服务，减少首次启动延迟
+
+#### 移除内容
+
+- 删除 `verification_enabled` Feature Flag 及旧版 LLM 打分节点：`check_novelty`、`review_idea`、`check_code_feasibility`、`decide_next_action`、`refine_idea`
+- 删除实验执行节点（暂不支持）：`wait_for_user`、`run_experiment`、`validate_results`、`parse_results`
+- 删除条件边：`should_continue_iteration`、`should_refine_or_proceed`、`should_use_verification`、`route_user_completed`、`route_experiment_type`
+- 删除文件：`knowledge/retrieval_evaluator.py`、`knowledge/web_search.py`、`pipeline/checkpoint_manager.py`
+
+#### 配置变更
+
+- `.env` 移除配置项：`VERIFICATION_ENABLED`（验证系统现为唯一路径，无需开关）
+- `.env` 新增建议项：`OUTPUT_MODE`（对应 `fast_preview` / `validated_idea` / `proposal` / `full`，默认 `validated_idea`）
+
+---
 
 ### v1.2（2026-06）
 

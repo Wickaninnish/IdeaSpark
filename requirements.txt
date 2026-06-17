@@ -2,6 +2,9 @@
 # 使用方法: pip install -r requirements.txt
 
 langgraph>=0.2.0,<1.0.0
+# Pinned compatible pair for SqliteSaver checkpointing (verified with langgraph 0.6.11)
+langgraph-checkpoint-sqlite==2.0.11
+langgraph-checkpoint==2.1.2
 langchain>=0.3.0
 langchain-core>=0.3.0
 chromadb>=0.5.0
@@ -16,7 +19,7 @@ tavily-python>=0.3.0
 arxiv>=2.1.0
 
 # Layer 4: Open Web Retrieval
-duckduckgo-search>=7.0.0
+ddgs>=6.0.0
 trafilatura>=1.8.0
 
 pyyaml>=6.0.0

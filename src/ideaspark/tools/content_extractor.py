@@ -45,6 +45,11 @@ class ContentExtractor:
         Returns:
             Extracted text content, or None if extraction fails
         """
+        # Normalize arXiv URLs before extraction
+        if "arxiv.org" in url:
+            from ideaspark.knowledge.pdf_parser import normalize_arxiv_url
+            url = normalize_arxiv_url(url)
+
         logger.info(f"Extracting content from: {url}")
 
         try:

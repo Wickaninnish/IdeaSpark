@@ -106,25 +106,61 @@ class VectorStore:
             settings=ChromaSettings(anonymized_telemetry=False),
         )
         
-        # Initialize embedding model（优先加载打包内置的本地模型，离线可用）
-        self.embedder = load_sentence_transformer(embedding_model)
+        # Initialize embedding model（P1-3: 复用全局共享实例，避免重复加载）
+        self.embedder = get_embedding_model()
 
         # Get or create collection
         # 显式指定 embedding_function，避免 ChromaDB 默认使用 ONNX MiniLM（打包时缺少 onnxruntime）
         # ChromaDB 的 SentenceTransformerEmbeddingFunction 也接受本地目录作为 model_name
         chroma_ef_name = str(resolve_embedding_model(embedding_model))
         chroma_ef = SentenceTransformerEmbeddingFunction(model_name=chroma_ef_name)
+        # M2: Force cosine distance space. ChromaDB defaults to L2 (squared euclidean),
+        # but downstream code computes `similarity = 1 - distance`, which is only a valid
+        # similarity for COSINE distance (range ~0..2). All thresholds (0.6/0.7/0.85)
+        # assume cosine. Without this, L2 distances make similarities meaningless/negative.
+        # NOTE: hnsw:space only takes effect for a NEWLY created collection. An existing
+        # persisted collection at data/vectordb keeps its original space — the vector DB
+        # must be REBUILT (clear/re-index) for the cosine space to actually apply.
         self.collection = self.client.get_or_create_collection(
             name=collection_name,
             embedding_function=chroma_ef,
-            metadata={"description": "Building extraction papers"},
+            metadata={"description": "Building extraction papers", "hnsw:space": "cosine"},
         )
-        
+        self._warn_if_not_cosine(self.collection)
+
         logger.info(f"Collection '{collection_name}' has {self.collection.count()} documents")
+
+    @staticmethod
+    def _warn_if_not_cosine(collection) -> None:
+        """Warn if an existing collection was created with a non-cosine distance space.
+
+        `similarity = 1 - distance` is only valid for cosine distance. If the persisted
+        collection predates the cosine fix it still uses L2, so similarities/thresholds
+        will be wrong until the vector DB is rebuilt. We do NOT auto-delete user data.
+        """
+        try:
+            meta = getattr(collection, "metadata", None) or {}
+            space = meta.get("hnsw:space")
+            if space and space != "cosine":
+                logger.warning(
+                    f"Collection '{getattr(collection, 'name', '?')}' uses hnsw:space="
+                    f"'{space}', not 'cosine'. similarity=1-distance is INVALID for this "
+                    f"space. Rebuild the vector DB (data/vectordb) so cosine takes effect."
+                )
+            elif space is None:
+                logger.warning(
+                    f"Collection '{getattr(collection, 'name', '?')}' has no explicit "
+                    f"hnsw:space (likely legacy L2). similarity=1-distance may be invalid; "
+                    f"rebuild the vector DB so the cosine space applies."
+                )
+        except Exception as e:
+            logger.debug(f"Could not verify collection distance space: {e}")
     
     def add_papers(self, papers: list[Paper]) -> int:
         """
         Add papers to the vector store.
+        
+        Also writes paper metadata cache to data/papers/ for traceability.
         
         Args:
             papers: List of Paper objects to add
@@ -155,6 +191,10 @@ class VectorStore:
             documents.append(doc_text)
             metadatas.append({
                 "title": paper.title,
+                # ChromaDB metadata values must be scalars — store authors as a
+                # delimited string so References can reconstruct them on retrieval
+                # (otherwise papers come back author-less → "Unknown" citations).
+                "authors": "; ".join(paper.authors) if paper.authors else "",
                 "venue": paper.venue,
                 "year": paper.year,
                 "citation_count": paper.citation_count,
@@ -177,8 +217,99 @@ class VectorStore:
             metadatas=metadatas,
         )
         
+        # Write metadata cache for traceability
+        self._write_paper_metadata_cache(papers, ids)
+        
         logger.info(f"Added {len(ids)} papers to vector store")
         return len(ids)
+    
+    def _write_paper_metadata_cache(self, papers: list[Paper], added_ids: list[str]) -> None:
+        """Write paper metadata to data/papers/ for traceability and auditing."""
+        import json
+        
+        settings = get_settings()
+        cache_dir = settings.papers_dir
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        
+        index_path = cache_dir / "index.json"
+        
+        # Load existing index
+        existing = {}
+        if index_path.exists():
+            try:
+                existing = json.loads(index_path.read_text(encoding="utf-8"))
+            except (json.JSONDecodeError, ValueError):
+                existing = {}
+        
+        # Add new entries
+        from datetime import datetime as _dt
+        for paper, pid in zip(papers, added_ids):
+            existing[pid] = {
+                "paper_id": paper.paper_id,
+                "title": paper.title,
+                "authors": paper.authors,
+                "year": paper.year,
+                "venue": paper.venue,
+                "url": paper.url,
+                "pdf_url": paper.pdf_url,
+                "citation_count": paper.citation_count,
+                "indexed_at": _dt.now().isoformat(),
+                "source": "crawler",
+            }
+        
+        # Write index
+        index_path.write_text(
+            json.dumps(existing, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+        logger.debug(f"Updated paper metadata cache: {len(existing)} entries")
+    
+    def audit_consistency(self) -> dict:
+        """Audit consistency between vector store and metadata cache.
+        
+        Returns:
+            Dict with audit results:
+            - vectordb_count: Number of documents in vector store
+            - cache_count: Number of entries in metadata cache
+            - consistent: Whether counts match
+            - missing_from_cache: IDs in vectordb but not in cache
+            - missing_from_vectordb: IDs in cache but not in vectordb
+        """
+        import json
+        
+        # Get vector store document count and IDs
+        vectordb_ids = set(self.collection.get()["ids"])
+        vectordb_count = len(vectordb_ids)
+        
+        # Get cache entries
+        settings = get_settings()
+        cache_path = settings.papers_dir / "index.json"
+        cache_entries = {}
+        if cache_path.exists():
+            try:
+                cache_entries = json.loads(cache_path.read_text(encoding="utf-8"))
+            except (json.JSONDecodeError, ValueError):
+                pass
+        
+        cache_ids = set(cache_entries.keys())
+        cache_count = len(cache_ids)
+        
+        # Also check memory collection
+        memory_count = 0
+        try:
+            memory_coll = self._get_memory_collection()
+            memory_count = memory_coll.count()
+        except Exception:
+            pass
+        
+        return {
+            "vectordb_count": vectordb_count,
+            "cache_count": cache_count,
+            "memory_count": memory_count,
+            "consistent": vectordb_count == cache_count,
+            "missing_from_cache": list(vectordb_ids - cache_ids)[:20],
+            "missing_from_vectordb": list(cache_ids - vectordb_ids)[:20],
+        }
     
     def retrieve(
         self,
@@ -376,8 +507,10 @@ class VectorStore:
             self._memory_collection = self.client.get_or_create_collection(
                 name="research_memory",
                 embedding_function=chroma_ef,
-                metadata={"description": "Self-growing research memory"},
+                # M2: cosine space (memory retrieval also uses similarity = 1 - distance)
+                metadata={"description": "Self-growing research memory", "hnsw:space": "cosine"},
             )
+            self._warn_if_not_cosine(self._memory_collection)
         return self._memory_collection
 
     def add_memory_entry(self, entry: ResearchMemoryEntry) -> bool:
@@ -434,6 +567,45 @@ class VectorStore:
                 "source_domain": idea.source_domain,
             },
             source="ideation_agent",
+        )
+        return self.add_memory_entry(entry)
+
+    def add_idea_dict(self, idea: dict, confidence: float = 1.0, source: str = "user_feedback") -> bool:
+        """Ingest an idea (serialized dict form) into research memory.
+
+        Used by the feedback loop: an idea enters memory only after the user
+        rates it positively, so memory reflects vetted ideas rather than every
+        generated candidate. Confidence is typically derived from the user's
+        star rating.
+
+        Args:
+            idea: Serialized IdeaProposal dict (as stored in final_state.json)
+            confidence: Confidence/quality score in [0, 1]
+            source: Provenance tag for the memory entry
+
+        Returns:
+            True if successfully added
+        """
+        content = (
+            f"Title: {idea.get('title', '')}\n"
+            f"Painpoint: {idea.get('painpoint', '')}\n"
+            f"Method: {idea.get('transferred_method', '')}\n"
+            f"Source Domain: {idea.get('source_domain', '')}\n"
+            f"Hypothesis: {idea.get('hypothesis', '')}\n"
+            f"Expected Gain: {idea.get('expected_gain', '')}"
+        )
+        entry = ResearchMemoryEntry(
+            entry_id=ResearchMemoryEntry.generate_id("idea"),
+            memory_type=MemoryType.IDEA,
+            content=content,
+            metadata={
+                "idea_id": idea.get("id", ""),
+                "title": idea.get("title", ""),
+                "painpoint_category": idea.get("painpoint_category", ""),
+                "source_domain": idea.get("source_domain", ""),
+            },
+            source=source,
+            confidence=max(0.0, min(1.0, confidence)),
         )
         return self.add_memory_entry(entry)
 

@@ -485,14 +485,97 @@ class TechTransferLibrary:
         """Get patterns applicable to given pain point keywords."""
         results = []
         keywords_lower = [k.lower() for k in keywords]
-        
+
         for pattern in self.patterns.values():
             for applicable in pattern.applicable_painpoints:
                 if any(kw in applicable.lower() for kw in keywords_lower):
                     results.append(pattern)
                     break
-        
+
         return results
+
+    def rank_for_painpoint(
+        self,
+        painpoint_text: str,
+        keywords: Optional[list[str]] = None,
+        top_k: int = 5,
+        discipline_id: Optional[str] = None,
+    ) -> list[TransferPattern]:
+        """M4: Rank transfer patterns by semantic relevance to a pain point.
+
+        Scores each candidate pattern by cosine similarity between the pain
+        point description and the pattern's key_insight + applicable_painpoints
+        text, using the shared embedding model. Falls back gracefully to lexical
+        keyword matching (get_for_painpoint) when embeddings are unavailable.
+
+        Args:
+            painpoint_text: Free-text description of the pain point.
+            keywords: Optional keywords for the lexical fallback.
+            top_k: Number of patterns to return.
+            discipline_id: If given, restrict candidates to this discipline.
+
+        Returns:
+            Patterns ranked by relevance (most relevant first). Never empty
+            unless the library itself is empty.
+        """
+        if discipline_id:
+            candidates = self.get_for_discipline(discipline_id)
+        else:
+            candidates = list(self.patterns.values())
+        if not candidates:
+            return []
+
+        text = (painpoint_text or "").strip()
+        if not text:
+            return self._lexical_or_all(keywords, candidates, top_k)
+
+        try:
+            import numpy as np
+
+            from ideaspark.knowledge.vectorstore import get_embedding_model
+            model = get_embedding_model()
+
+            query_emb = model.encode(text, normalize_embeddings=True)
+            scored: list[tuple[float, TransferPattern]] = []
+            for pattern in candidates:
+                pattern_text = (
+                    f"{pattern.key_insight} "
+                    f"{' '.join(pattern.applicable_painpoints)} "
+                    f"{pattern.description}"
+                )
+                pat_emb = model.encode(pattern_text, normalize_embeddings=True)
+                sim = float(np.dot(query_emb, pat_emb))
+                scored.append((sim, pattern))
+
+            scored.sort(key=lambda x: x[0], reverse=True)
+            return [p for _, p in scored[:top_k]]
+        except Exception as e:
+            import logging
+            logging.getLogger(__name__).warning(
+                f"Embedding-based pattern ranking unavailable ({e}); "
+                f"falling back to keyword match"
+            )
+            return self._lexical_or_all(keywords, candidates, top_k)
+
+    @staticmethod
+    def _lexical_or_all(
+        keywords: Optional[list[str]],
+        candidates: list[TransferPattern],
+        top_k: int,
+    ) -> list[TransferPattern]:
+        """Keyword-match fallback that never returns empty when candidates exist."""
+        if keywords:
+            kws = [k.lower() for k in keywords]
+            matched = []
+            for pattern in candidates:
+                if any(
+                    any(kw in ap.lower() for kw in kws)
+                    for ap in pattern.applicable_painpoints
+                ):
+                    matched.append(pattern)
+            if matched:
+                return matched[:top_k]
+        return candidates[:top_k]
     
     def get_for_discipline(self, discipline_id: str) -> list[TransferPattern]:
         """Get patterns applicable to a specific discipline.

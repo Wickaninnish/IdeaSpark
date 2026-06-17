@@ -1,17 +1,14 @@
 """Semantic Scholar API client for paper search."""
 
 import logging
+import random
+import threading
 import time
+import uuid
+from email.utils import parsedate_to_datetime
 from typing import Optional
 
 import httpx
-from tenacity import (
-    retry,
-    retry_if_exception_type,
-    stop_after_attempt,
-    wait_exponential,
-    wait_random_exponential,
-)
 
 from ideaspark.config.settings import get_settings
 from ideaspark.models import Paper
@@ -20,13 +17,87 @@ logger = logging.getLogger(__name__)
 
 
 def _is_retryable_error(exception):
-    """只对429、5xx错误以及网络异常进行重试"""
+    """只对429、5xx错误以及网络异常进行重试。
+
+    对 405/404/400 等客户端错误直接判定为永久失败，不重试。
+    """
     if isinstance(exception, (httpx.TimeoutException, httpx.ConnectError)):
         return True
     if isinstance(exception, httpx.HTTPStatusError):
         status = exception.response.status_code
+        # 仅重试 429 和 5xx；405/404/400 等为永久失败
         return status == 429 or status >= 500
     return False
+
+
+# 进程级失败缓存：记录废弃端点，避免短时间内重复命中
+_endpoint_fail_cache: dict[str, dict] = {}  # endpoint -> {"status": int, "timestamp": float}
+_ENDPOINT_CACHE_TTL = 3600  # 1小时缓存
+
+
+class _ProcessRateLimiter:
+    """Per-key process-wide request queue and rate limiter."""
+
+    def __init__(self, min_interval: float):
+        self._condition = threading.Condition()
+        self._min_interval = max(min_interval, 0.0)
+        self._next_allowed_at = 0.0
+        self._queue_depth = 0
+
+    def acquire(self) -> dict:
+        queued_at = time.monotonic()
+        with self._condition:
+            self._queue_depth += 1
+            try:
+                while True:
+                    now = time.monotonic()
+                    wait_time = max(0.0, self._next_allowed_at - now)
+                    if wait_time <= 0:
+                        self._next_allowed_at = now + self._min_interval
+                        return {
+                            "waited": round(time.monotonic() - queued_at, 3),
+                            "queue_depth": max(self._queue_depth - 1, 0),
+                            "min_interval": self._min_interval,
+                        }
+                    self._condition.wait(timeout=wait_time)
+            finally:
+                self._queue_depth -= 1
+
+    def defer(self, wait_time: float):
+        if wait_time <= 0:
+            return
+        with self._condition:
+            self._next_allowed_at = max(
+                self._next_allowed_at,
+                time.monotonic() + wait_time,
+            )
+            self._condition.notify_all()
+
+    def set_min_interval(self, min_interval: float):
+        with self._condition:
+            self._min_interval = max(min_interval, 0.0)
+            self._condition.notify_all()
+
+    def get_min_interval(self) -> float:
+        with self._condition:
+            return self._min_interval
+
+
+def _is_endpoint_cached_as_failed(endpoint: str) -> bool:
+    """检查端点是否在失败缓存中（405/404等永久失败）。"""
+    if endpoint not in _endpoint_fail_cache:
+        return False
+    entry = _endpoint_fail_cache[endpoint]
+    if time.time() - entry["timestamp"] > _ENDPOINT_CACHE_TTL:
+        _endpoint_fail_cache.pop(endpoint, None)
+        return False
+    return True
+
+
+def _cache_endpoint_failure(endpoint: str, status_code: int):
+    """将端点标记为永久失败（405/404等）。"""
+    _endpoint_fail_cache[endpoint] = {"status": status_code, "timestamp": time.time()}
+    logger.warning(f"Cached failed S2 endpoint: {endpoint} (HTTP {status_code})")
 
 
 class SemanticScholarClient:
@@ -35,9 +106,14 @@ class SemanticScholarClient:
     SEARCH_ENDPOINT = "/paper/search"
     PAPER_ENDPOINT = "/paper/{paper_id}"
     RECOMMENDATIONS_ENDPOINT = "/recommendations/v1/papers"
-    
-    # 公共API速率限制: 约100请求/5分钟
-    REQUEST_INTERVAL = 3.5  # 每次请求间隔秒数（保守值）
+
+    # Semantic Scholar 官方概览页当前说明：API key 初始额度为 1 RPS。
+    AUTHENTICATED_REQUEST_INTERVAL = 1.2
+    PUBLIC_REQUEST_INTERVAL = 3.5
+    MAX_RETRY_WAIT_SECONDS = 30.0  # 单次重试最长等待（从300s降到30s）
+    MAX_RATE_INTERVAL = 30.0  # 速率限制间隔上限
+    _rate_limiters: dict[str, _ProcessRateLimiter] = {}
+    _rate_limiters_lock = threading.Lock()
     
     DEFAULT_FIELDS = [
         "paperId",
@@ -69,14 +145,19 @@ class SemanticScholarClient:
         self.base_url = base_url or settings.semantic_scholar_base_url
         self._last_request_time = 0.0
         self._consecutive_429s = 0
-        self._adaptive_interval = self.REQUEST_INTERVAL
+        self._client_id = uuid.uuid4().hex[:8]
+        self._base_request_interval = (
+            self.AUTHENTICATED_REQUEST_INTERVAL if self.api_key else self.PUBLIC_REQUEST_INTERVAL
+        )
         
-        headers = {"Content-Type": "application/json"}
+        headers = {
+            "Content-Type": "application/json",
+            "User-Agent": "IdeaSpark/1.0 (Academic Research Assistant; +https://github.com/ideaspark)",
+        }
         if self.api_key:
             headers["x-api-key"] = self.api_key
-            self.REQUEST_INTERVAL = 0.5  # 有API Key时可以更快
-            self._max_retries = 5  # 有 Key 时允许更多重试
-            self._max_consecutive_429s = 5
+            self._max_retries = 3  # 有 Key 时最多重试3次（从5次降低）
+            self._max_consecutive_429s = 3  # 连续3次429即放弃
         else:
             self._max_retries = 2  # 无 Key 时减少重试，避免长时间阻塞
             self._max_consecutive_429s = 2  # 连续 2 次 429 即放弃
@@ -85,82 +166,205 @@ class SemanticScholarClient:
             base_url=self.base_url,
             headers=headers,
             timeout=30.0,
+            http2=True,
+            limits=httpx.Limits(
+                max_keepalive_connections=2,
+                max_connections=5,
+                keepalive_expiry=30.0,
+            ),
         )
-    
+        self._rate_limiter = self._get_rate_limiter(
+            self.api_key or "__anonymous__",
+            self._base_request_interval,
+        )
+        self._adaptive_interval = self._rate_limiter.get_min_interval()
+
+    @classmethod
+    def _get_rate_limiter(cls, limiter_key: str, min_interval: float) -> _ProcessRateLimiter:
+        with cls._rate_limiters_lock:
+            limiter = cls._rate_limiters.get(limiter_key)
+            if limiter is None:
+                limiter = _ProcessRateLimiter(min_interval=min_interval)
+                cls._rate_limiters[limiter_key] = limiter
+            else:
+                limiter.set_min_interval(max(limiter.get_min_interval(), min_interval))
+            return limiter
+
     def _wait_for_rate_limit(self):
-        """确保请求间隔符合速率限制"""
-        elapsed = time.time() - self._last_request_time
-        if elapsed < self._adaptive_interval:
-            sleep_time = self._adaptive_interval - elapsed
-            logger.debug(f"Rate limiting: sleeping {sleep_time:.1f}s")
-            time.sleep(sleep_time)
-        self._last_request_time = time.time()
-    
-    def _handle_429_response(self, response: httpx.Response):
-        """处理429响应，读取Retry-After头并自适应调整。
+        """Ensure all clients sharing the same API key obey one process-wide queue."""
+        limiter_state = self._rate_limiter.acquire()
+        self._adaptive_interval = limiter_state["min_interval"]
+        self._last_request_time = time.monotonic()
+
+    @staticmethod
+    def _parse_retry_after(retry_after: Optional[str]) -> Optional[float]:
+        if not retry_after:
+            return None
+        try:
+            return max(float(retry_after), 0.0)
+        except ValueError:
+            try:
+                retry_at = parsedate_to_datetime(retry_after)
+            except (TypeError, ValueError, IndexError, OverflowError):
+                return None
+            return max(retry_at.timestamp() - time.time(), 0.0)
+
+    def _compute_retry_wait(self, attempt: int) -> float:
+        """简单指数退避，与速率限制间隔解耦，加 jitter 防惊群。
         
-        当无 API key 且连续 429 次数超过阈值时，直接放弃重试。
+        修复前: base_wait = max(min_interval, 1.0)，
+        而 min_interval 在每次429后翻倍，导致 O(4^n) 增长。
+        修复后: 固定 base=2.0s，独立退避，上限 30s。
+        """
+        base = 2.0
+        wait = min(base * (2 ** (attempt - 1)), self.MAX_RETRY_WAIT_SECONDS)
+        jitter = random.uniform(0.75, 1.25)
+        return wait * jitter
+
+    def _handle_429_response(self, response: httpx.Response, attempt: int) -> float:
+        """Handle 429 using Retry-After first, otherwise apply bounded exponential backoff.
+        
+        修复要点:
+        1. 速率间隔采用线性增长(+2s)而非翻倍，避免与退避叠加放大
+        2. 等待时间与速率间隔解耦，独立计算
+        3. 添加上限保护
         """
         self._consecutive_429s += 1
-        
-        # 无 API Key 时，连续 429 达到阈值则快速放弃
-        if self._consecutive_429s >= self._max_consecutive_429s:
-            logger.warning(
-                f"Semantic Scholar 连续 {self._consecutive_429s} 次被限流，"
-                f"{'无API Key，' if not self.api_key else ''}"
-                f"放弃重试并返回空结果。"
-                f"{'建议配置 SEMANTIC_SCHOLAR_API_KEY 以提高速率限制。' if not self.api_key else ''}"
-            )
-            # 不再 sleep，直接让上层捕获并返回空结果
-            return
-        
-        # 读取 Retry-After 头
         retry_after = response.headers.get("Retry-After")
-        if retry_after:
-            try:
-                wait_time = int(retry_after)
-            except ValueError:
-                wait_time = 30
+        retry_after_wait = self._parse_retry_after(retry_after)
+
+        # 等待时间: 优先 Retry-After，否则指数退避，上限 30s
+        if retry_after_wait is not None:
+            wait_time = min(retry_after_wait, self.MAX_RETRY_WAIT_SECONDS)
         else:
-            # 没有 Retry-After 头时，根据连续 429 次数指数退避
-            wait_time = min(10 * (2 ** (self._consecutive_429s - 1)), 300)
-        
-        # 无 API Key 时限制最大等待时间为 10 秒
-        if not self.api_key:
-            wait_time = min(wait_time, 10)
-        
-        # 自适应增加请求间隔
-        self._adaptive_interval = min(self._adaptive_interval * 1.5, 30.0)
-        
+            wait_time = self._compute_retry_wait(attempt)
+
+        # 速率间隔: 线性增长(+2s)，不再翻倍，上限 30s
+        current_interval = self._rate_limiter.get_min_interval()
+        new_interval = min(current_interval + 2.0, self.MAX_RATE_INTERVAL)
+        new_interval = max(new_interval, self._base_request_interval)
+        self._rate_limiter.set_min_interval(new_interval)
+        self._rate_limiter.defer(wait_time)
+        self._adaptive_interval = new_interval
+
         logger.warning(
             f"Rate limited (429). Consecutive: {self._consecutive_429s}, "
-            f"waiting {wait_time}s, new interval: {self._adaptive_interval:.1f}s"
+            f"attempt: {attempt}/{self._max_retries}, "
+            f"waiting {wait_time:.1f}s, new interval: {self._adaptive_interval:.1f}s"
         )
-        time.sleep(wait_time)
-    
+        return wait_time
+
     def _reset_rate_limit(self):
-        """请求成功后逐步恢复正常速率"""
+        """请求成功后快速恢复正常速率。
+        
+        修复前: *0.9 需要30+次成功才能从30s恢复到1s。
+        修复后: *0.75 每次降25%，约8次成功即可恢复。
+        """
         if self._consecutive_429s > 0:
             self._consecutive_429s = 0
-            # 逐步恢复，不立即恢复到原始间隔
-            self._adaptive_interval = max(
-                self._adaptive_interval * 0.8,
-                self.REQUEST_INTERVAL
+        current_interval = self._rate_limiter.get_min_interval()
+        new_interval = max(current_interval * 0.75, self._base_request_interval)
+        self._rate_limiter.set_min_interval(new_interval)
+        self._adaptive_interval = new_interval
+        logger.debug(f"Rate limit reset, interval: {self._adaptive_interval:.1f}s")
+
+    def _request(
+        self,
+        method: str,
+        endpoint: str,
+        *,
+        params: Optional[dict] = None,
+        json_body: Optional[dict] = None,
+        operation: str,
+    ) -> httpx.Response:
+        """Execute an HTTP request with global queueing and 429-aware retries.
+
+        新增快速失败: 当速率间隔已退化到 >= 10s 时，直接抛出异常让
+        调用方回退到 OpenAlex，避免在近乎确定会 429 的请求上浪费时间。
+        """
+        # Fast-fail: if we're heavily rate-limited, don't bother retrying
+        if self._consecutive_429s > 0 and self._adaptive_interval >= 10.0:
+            raise RuntimeError(
+                f"Semantic Scholar rate limit severely degraded "
+                f"(interval={self._adaptive_interval:.1f}s, "
+                f"consecutive_429s={self._consecutive_429s}), "
+                f"fast-failing to trigger OpenAlex fallback"
             )
-            logger.debug(f"Rate limit reset, interval: {self._adaptive_interval:.1f}s")
-    
-    @retry(
-        stop=stop_after_attempt(5),
-        wait=wait_random_exponential(multiplier=2, min=5, max=120),
-        retry=retry_if_exception_type(
-            (httpx.HTTPStatusError, httpx.TimeoutException, httpx.ConnectError)
-        ),
-        before_sleep=lambda retry_state: logger.warning(
-            f"Semantic Scholar请求失败 (尝试 {retry_state.attempt_number}/5): "
-            f"{retry_state.outcome.exception()}, 等待重试..."
-        ),
-        reraise=True,
-    )
+
+        for attempt in range(1, self._max_retries + 1):
+            self._wait_for_rate_limit()
+            try:
+                response = self.client.request(
+                    method,
+                    endpoint,
+                    params=params,
+                    json=json_body,
+                )
+                response.raise_for_status()
+                self._reset_rate_limit()
+                return response
+            except httpx.HTTPStatusError as e:
+                if not _is_retryable_error(e):
+                    raise
+                if e.response.status_code == 429:
+                    wait_time = self._handle_429_response(e.response, attempt)
+                    if self._consecutive_429s >= self._max_consecutive_429s or attempt >= self._max_retries:
+                        raise
+                else:
+                    if attempt >= self._max_retries:
+                        raise
+                    wait_time = self._compute_retry_wait(attempt)
+                    logger.warning(
+                        f"Semantic Scholar请求失败 (尝试 {attempt}/{self._max_retries}): "
+                        f"{e}, {wait_time:.1f}s 后重试"
+                    )
+                time.sleep(wait_time)
+            except (
+                httpx.TimeoutException,
+                httpx.ConnectError,
+                httpx.RemoteProtocolError,
+                httpx.NetworkError,
+            ) as e:
+                if attempt >= self._max_retries:
+                    raise
+                wait_time = self._compute_retry_wait(attempt)
+                logger.warning(
+                    f"Semantic Scholar请求失败 (尝试 {attempt}/{self._max_retries}): "
+                    f"{e}, {wait_time:.1f}s 后重试"
+                )
+                time.sleep(wait_time)
+        raise RuntimeError("Semantic Scholar request exhausted retries")
+
+    def _request_json(
+        self,
+        method: str,
+        endpoint: str,
+        *,
+        params: Optional[dict] = None,
+        json_body: Optional[dict] = None,
+        operation: str,
+    ) -> dict:
+        response = self._request(
+            method,
+            endpoint,
+            params=params,
+            json_body=json_body,
+            operation=operation,
+        )
+        return response.json()
+
+    def _log_http_error(self, operation: str, error: httpx.HTTPStatusError):
+        status = error.response.status_code
+        if status == 429:
+            logger.error(
+                f"Semantic Scholar {operation} 被限流 (HTTP 429)，"
+                f"已按服务端/客户端退避策略重试至上限"
+            )
+        elif status < 500:
+            logger.error(f"Semantic Scholar客户端错误 (HTTP {status}), 不重试")
+        else:
+            logger.error(f"Semantic Scholar服务器错误 (HTTP {status})")
+
     def search_papers(
         self,
         query: str,
@@ -197,13 +401,14 @@ class SemanticScholarClient:
             params["year"] = year
         
         logger.info(f"Searching papers: query='{query}', year={year}, limit={limit}")
-        
-        self._wait_for_rate_limit()
-        
+
         try:
-            response = self.client.get(self.SEARCH_ENDPOINT, params=params)
-            response.raise_for_status()
-            data = response.json()
+            data = self._request_json(
+                "GET",
+                self.SEARCH_ENDPOINT,
+                params=params,
+                operation="search_papers",
+            )
             
             papers = []
             for item in data.get("data", []):
@@ -220,7 +425,6 @@ class SemanticScholarClient:
                 papers.append(paper)
             
             logger.info(f"Found {len(papers)} papers")
-            self._reset_rate_limit()
             return papers
             
         except httpx.TimeoutException as e:
@@ -230,31 +434,9 @@ class SemanticScholarClient:
             logger.error(f"Semantic Scholar连接失败，请检查网络: {e}")
             raise
         except httpx.HTTPStatusError as e:
-            if e.response.status_code == 429:
-                self._handle_429_response(e.response)
-                # 如果连续 429 达到阈值，直接返回空结果而不是继续重试
-                if self._consecutive_429s >= self._max_consecutive_429s:
-                    return []
-            elif e.response.status_code < 500:
-                # 4xx 错误（非429）不应重试，直接记录并返回空列表
-                logger.error(f"Semantic Scholar客户端错误 (HTTP {e.response.status_code}), 不重试")
-                return []
-            else:
-                logger.error(f"Semantic Scholar服务器错误 (HTTP {e.response.status_code})")
-            raise
-    
-    @retry(
-        stop=stop_after_attempt(5),
-        wait=wait_random_exponential(multiplier=2, min=5, max=120),
-        retry=retry_if_exception_type(
-            (httpx.HTTPStatusError, httpx.TimeoutException, httpx.ConnectError)
-        ),
-        before_sleep=lambda retry_state: logger.warning(
-            f"Semantic Scholar请求失败 (尝试 {retry_state.attempt_number}/5): "
-            f"{retry_state.outcome.exception()}, 等待重试..."
-        ),
-        reraise=True,
-    )
+            self._log_http_error("search", e)
+            return []
+
     def get_paper(self, paper_id: str, fields: Optional[list[str]] = None) -> Paper:
         """
         Get details for a specific paper.
@@ -271,14 +453,13 @@ class SemanticScholarClient:
         endpoint = self.PAPER_ENDPOINT.format(paper_id=paper_id)
         params = {"fields": ",".join(fields)}
         
-        self._wait_for_rate_limit()
-        
         try:
-            response = self.client.get(endpoint, params=params)
-            response.raise_for_status()
-            data = response.json()
-            
-            self._reset_rate_limit()
+            data = self._request_json(
+                "GET",
+                endpoint,
+                params=params,
+                operation="get_paper",
+            )
             return self._parse_paper(data)
         except httpx.TimeoutException as e:
             logger.error(f"Semantic Scholar获取论文超时（30秒）: {e}")
@@ -287,27 +468,9 @@ class SemanticScholarClient:
             logger.error(f"Semantic Scholar连接失败，请检查网络: {e}")
             raise
         except httpx.HTTPStatusError as e:
-            if e.response.status_code == 429:
-                self._handle_429_response(e.response)
-            elif e.response.status_code < 500:
-                # 4xx 错误（非429）不应重试
-                logger.error(f"Semantic Scholar客户端错误 (HTTP {e.response.status_code}), 不重试")
-            else:
-                logger.error(f"Semantic Scholar服务器错误 (HTTP {e.response.status_code})")
+            self._log_http_error("get_paper", e)
             raise
-    
-    @retry(
-        stop=stop_after_attempt(5),
-        wait=wait_random_exponential(multiplier=2, min=5, max=120),
-        retry=retry_if_exception_type(
-            (httpx.HTTPStatusError, httpx.TimeoutException, httpx.ConnectError)
-        ),
-        before_sleep=lambda retry_state: logger.warning(
-            f"Semantic Scholar请求失败 (尝试 {retry_state.attempt_number}/5): "
-            f"{retry_state.outcome.exception()}, 等待重试..."
-        ),
-        reraise=True,
-    )
+
     def find_similar_papers(
         self,
         paper_id: str,
@@ -323,28 +486,33 @@ class SemanticScholarClient:
         Returns:
             List of similar Paper objects
         """
+        # 检查推荐端点是否已被缓存为永久失败（405等）
+        if _is_endpoint_cached_as_failed(self.RECOMMENDATIONS_ENDPOINT):
+            logger.info(
+                f"S2 recommendations endpoint cached as failed, "
+                f"skipping for paper {paper_id}"
+            )
+            return []
+        
         # Use recommendations endpoint
         payload = {
             "positivePaperIds": [paper_id],
             "fields": ",".join(self.DEFAULT_FIELDS),
         }
-        
-        self._wait_for_rate_limit()
-        
+
         try:
-            response = self.client.post(
+            data = self._request_json(
+                "POST",
                 self.RECOMMENDATIONS_ENDPOINT,
-                json=payload,
                 params={"limit": limit},
+                json_body=payload,
+                operation="find_similar_papers",
             )
-            response.raise_for_status()
-            data = response.json()
             
             papers = []
             for item in data.get("recommendedPapers", []):
                 papers.append(self._parse_paper(item))
             
-            self._reset_rate_limit()
             return papers
         except httpx.TimeoutException as e:
             logger.error(f"Semantic Scholar推荐请求超时（30秒）: {e}")
@@ -353,17 +521,16 @@ class SemanticScholarClient:
             logger.error(f"Semantic Scholar连接失败，请检查网络: {e}")
             raise
         except httpx.HTTPStatusError as e:
-            if e.response.status_code == 429:
-                self._handle_429_response(e.response)
-                # 如果连续 429 达到阈值，直接返回空结果而不是继续重试
-                if self._consecutive_429s >= self._max_consecutive_429s:
-                    return []
-            elif e.response.status_code < 500:
-                # 4xx 错误（非429）不应重试
-                logger.error(f"Semantic Scholar客户端错误 (HTTP {e.response.status_code}), 不重试")
-            else:
-                logger.error(f"Semantic Scholar服务器错误 (HTTP {e.response.status_code})")
-            raise
+            if e.response.status_code in (405, 404, 400):
+                # 永久失败：缓存端点，不再重试
+                _cache_endpoint_failure(self.RECOMMENDATIONS_ENDPOINT, e.response.status_code)
+                logger.error(
+                    f"S2 recommendations endpoint permanently failed "
+                    f"(HTTP {e.response.status_code}), caching as failed"
+                )
+                return []
+            self._log_http_error("find_similar_papers", e)
+            return []
 
     def search_discipline_papers(
         self,
@@ -435,11 +602,7 @@ class SemanticScholarClient:
 
             except httpx.HTTPStatusError as e:
                 if e.response.status_code == 429:
-                    self._handle_429_response(e.response)
-                    # 连续限流达到阈值，停止后续查询
-                    if self._consecutive_429s >= self._max_consecutive_429s:
-                        logger.warning("连续限流达到阈值，停止后续查询")
-                        break
+                    logger.warning("Semantic Scholar 搜索已触发限流保护，停止后续查询")
                     continue
                 raise
 

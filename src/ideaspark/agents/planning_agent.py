@@ -45,7 +45,13 @@ class PlanningAgent(BaseAgent):
         self._discipline = get_discipline("remote_sensing")
     
     def _load_catalog(self, filename: str) -> list[dict]:
-        """Load a data catalog from JSON file."""
+        """Load a data catalog from JSON file.
+
+        Supports multiple JSON structures:
+        - Bare array: [...]
+        - Dict with key matching filename root: {"datasets": [...]} or {"baselines": [...]}
+        - Dict with "items" key: {"items": [...]}
+        """
         from ideaspark.config.settings import get_settings
         catalog_path = get_settings().data_dir / "catalogs" / filename
         if not catalog_path.exists():
@@ -54,7 +60,18 @@ class PlanningAgent(BaseAgent):
         try:
             with open(catalog_path, "r", encoding="utf-8") as f:
                 data = json.load(f)
-            return data if isinstance(data, list) else data.get("items", [])
+            if isinstance(data, list):
+                return data
+            if isinstance(data, dict):
+                # Try filename-root key first (e.g. "datasets" for datasets.json)
+                root_key = filename.replace(".json", "")
+                if root_key in data and isinstance(data[root_key], list):
+                    return data[root_key]
+                # Fallback to "items" key
+                if "items" in data and isinstance(data["items"], list):
+                    return data["items"]
+            logger.warning(f"Catalog {filename} has unexpected structure: {type(data)}")
+            return []
         except Exception as e:
             logger.warning(f"Failed to load catalog {filename}: {e}")
             return []
@@ -525,6 +542,71 @@ class PlanningAgent(BaseAgent):
             "is_complete": len(missing) == 0,
             "missing": missing,
         }
+
+    # Fields worth a targeted repair call (skippable ones like timeline excluded).
+    _REPAIR_FIELDS = {
+        "datasets", "baselines", "metrics", "ablation_studies",
+        "training_config", "code_logic_steps", "statistical_tests", "objective",
+    }
+
+    def repair_plan(self, plan: ExperimentPlan, missing: list[str]) -> ExperimentPlan:
+        """Fill missing critical plan fields with a single targeted LLM call.
+
+        Rather than letting an incomplete plan ship (the previous behaviour only
+        logged a warning), this asks the model to produce *only* the missing
+        fields as a JSON object, then merges them back into the plan. On any
+        failure the original plan is returned unchanged.
+        """
+        targets = [m for m in missing if m in self._REPAIR_FIELDS]
+        if not targets:
+            return plan
+
+        schema = self._build_repair_schema(targets)
+        user_prompt = (
+            f"## 任务\n"
+            f"以下实验方案缺少关键字段，请补全。仅输出一个 JSON 对象，"
+            f"只包含下列缺失字段，不要重复已有内容，不要输出解释文字。\n\n"
+            f"## 已有方案摘要\n"
+            f"- 目标: {plan.objective or '（缺失）'}\n"
+            f"- 方法: {plan.proposed_method or '（缺失）'}\n"
+            f"- 已有数据集: {[d.get('name') if isinstance(d, dict) else d for d in plan.datasets]}\n"
+            f"- 已有 Baseline: {plan.baselines}\n\n"
+            f"## 需要补全的字段\n{', '.join(targets)}\n\n"
+            f"## 输出格式\n```json\n{schema}\n```"
+        )
+
+        logger.info(f"[{self.name}] Repairing plan, missing fields: {targets}")
+        try:
+            data = self._call_llm_json(user_prompt, schema_hint=schema)
+        except Exception as e:
+            logger.warning(f"[{self.name}] Plan repair failed, keeping original: {e}")
+            return plan
+
+        if not isinstance(data, dict):
+            return plan
+
+        # Merge only the fields that were actually missing and returned non-empty.
+        for fld in targets:
+            val = data.get(fld)
+            if val:
+                setattr(plan, fld, val)
+        return plan
+
+    @staticmethod
+    def _build_repair_schema(targets: list[str]) -> str:
+        """Build a minimal JSON schema snippet for just the missing fields."""
+        templates = {
+            "objective": '"objective": "实验核心目标（一句话）"',
+            "datasets": '"datasets": [{"name": "数据集名称", "reason": "选择理由"}]',
+            "baselines": '"baselines": ["baseline1", "baseline2", "baseline3"]',
+            "metrics": '"metrics": [{"name": "指标名", "formula": "公式", "is_primary": true}]',
+            "training_config": '"training_config": {"optimizer": "AdamW", "learning_rate": 1e-4, "batch_size": 16, "epochs": 100, "backbone": "模型名"}',
+            "ablation_studies": '"ablation_studies": [{"name": "消融名", "description": "移除/替换内容", "expected_impact": "预期影响"}]',
+            "code_logic_steps": '"code_logic_steps": [{"step": 1, "title": "步骤标题", "description": "详细描述", "key_points": ["要点1"]}]',
+            "statistical_tests": '"statistical_tests": ["paired t-test"]',
+        }
+        lines = [templates[t] for t in targets if t in templates]
+        return "{\n  " + ",\n  ".join(lines) + "\n}"
 
     # ------------------------------------------------------------------
     # Helpers for context-aware figure generation

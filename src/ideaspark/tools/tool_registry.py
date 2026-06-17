@@ -6,6 +6,7 @@ search tools (like Claude Code does) during their reasoning process.
 
 import json
 import logging
+import threading
 from dataclasses import dataclass, field
 from typing import Any, Callable, Optional
 
@@ -51,17 +52,19 @@ class ToolAvailabilitySummary:
     def suggested_max_rounds(self) -> int:
         """Suggested max tool rounds based on availability.
 
-        Fewer rounds when tools are limited to avoid wasting tokens on rate-limited calls.
+        Key principle: degraded tools are still usable (with rate limits),
+        so they should NOT drastically reduce round budget. Only when
+        tools are completely unavailable should rounds be significantly cut.
         """
         if not self.has_any_external_tool:
-            return 2  # Only local KB, two rounds is enough
+            return 3  # Only local KB, limited but adequate for reasoning
         if self.all_external_degraded:
-            return 3  # All external tools rate-limited, be conservative
+            return 5  # All external tools rate-limited but still usable
         # If key search tools (papers, code) are degraded, slightly reduce rounds
         degraded_names = {name for name, _ in self.degraded}
         core_degraded = degraded_names & {"search_papers", "search_code", "find_similar_papers"}
         if len(core_degraded) >= 2:
-            return 4  # Multiple core tools are rate-limited
+            return 5  # Multiple core tools are rate-limited, but still usable
         return 6  # Normal
 
     def build_degradation_hint(self) -> str:
@@ -148,8 +151,19 @@ class ToolRegistry:
 
     _instance: Optional["ToolRegistry"] = None
 
+    # P0-1: 论文类工具名称集合，用于结果拦截和持久化
+    PAPER_TOOLS = {"search_papers", "search_arxiv", "find_similar_papers", "search_methods"}
+
+    # P1-7: 搜索结果 TTL 缓存
+    _search_cache: dict[str, tuple[float, str]] = {}
+    _cache_lock = threading.Lock()
+
     def __init__(self):
         self._tools: dict[str, ToolDefinition] = {}
+        # P0-1: per-run 实际 API 调用计数器（供预算记账）
+        self._api_call_count: int = 0
+        # P1-5: 线程安全锁（并行验证时计数器与缓存需加锁）
+        self._lock = threading.Lock()
 
     @classmethod
     def get_instance(cls) -> "ToolRegistry":
@@ -170,7 +184,8 @@ class ToolRegistry:
             tool: ToolDefinition to register
         """
         if tool.name in self._tools:
-            logger.warning(f"Tool '{tool.name}' already registered, overwriting.")
+            logger.debug(f"Tool '{tool.name}' already registered, skipping.")
+            return
         self._tools[tool.name] = tool
         logger.debug(f"Registered tool: {tool.name}")
 
@@ -286,6 +301,9 @@ class ToolRegistry:
     def execute_tool(self, name: str, arguments: dict[str, Any]) -> str:
         """Execute a tool by name with given arguments.
 
+        P1-7: Includes TTL-based search result caching using
+        settings.search_cache_ttl_hours.
+
         Args:
             name: Tool name to execute
             arguments: Arguments to pass to the tool
@@ -302,6 +320,21 @@ class ToolRegistry:
             logger.error(error_msg)
             return json.dumps({"error": error_msg})
 
+        # P1-7: 搜索结果 TTL 缓存检查
+        import hashlib
+        import time
+        from ideaspark.config.settings import get_settings
+        settings = get_settings()
+        ttl = settings.search_cache_ttl_hours * 3600
+
+        cache_key = hashlib.md5(f"{name}:{json.dumps(arguments, sort_keys=True)}".encode()).hexdigest()
+        if ttl > 0:
+            with self._cache_lock:
+                hit = self._search_cache.get(cache_key)
+                if hit and time.time() - hit[0] < ttl:
+                    logger.debug(f"Tool '{name}' cache hit (TTL={settings.search_cache_ttl_hours}h)")
+                    return hit[1]
+
         try:
             logger.info(f"Executing tool '{name}' with args: {_truncate_args(arguments)}")
             result = tool.execute(**arguments)
@@ -309,6 +342,22 @@ class ToolRegistry:
             # Ensure result is a string
             if not isinstance(result, str):
                 result = json.dumps(result, ensure_ascii=False, default=str)
+
+            # P0-1: 论文类工具结果拦截 — 缓存到 VectorStore 并收集到 _collected_sink
+            if name in self.PAPER_TOOLS:
+                with self._lock:
+                    self._api_call_count += 1
+                try:
+                    papers = json.loads(result)
+                    if isinstance(papers, list) and papers:
+                        self._ingest_papers_to_cache(papers)
+                except (json.JSONDecodeError, TypeError):
+                    pass
+
+            # P1-7: 写入搜索缓存
+            if ttl > 0:
+                with self._cache_lock:
+                    self._search_cache[cache_key] = (time.time(), result)
 
             logger.debug(f"Tool '{name}' returned {len(result)} chars")
             return result
@@ -321,6 +370,46 @@ class ToolRegistry:
     def has_tools(self) -> bool:
         """Check if any tools are registered."""
         return len(self._tools) > 0
+
+    # P0-1: 论文结果缓存到 VectorStore
+    def _ingest_papers_to_cache(self, papers: list[dict]) -> None:
+        """将论文类工具返回的结果缓存到 VectorStore，避免重复 API 调用。"""
+        try:
+            from ideaspark.graph.nodes import get_vector_store
+            vs = get_vector_store()
+            # 将 dict 转为 Paper 对象再缓存
+            from ideaspark.models import Paper
+            paper_objects = []
+            for p in papers:
+                if isinstance(p, dict) and not p.get("error"):
+                    try:
+                        paper_objects.append(Paper(
+                            paper_id=p.get("paper_id", p.get("url", "")),
+                            title=p.get("title", ""),
+                            authors=p.get("authors", []),
+                            year=p.get("year", 0),
+                            venue=p.get("venue", ""),
+                            abstract=p.get("abstract", ""),
+                            url=p.get("url", ""),
+                            pdf_url=p.get("pdf_url", ""),
+                            citation_count=p.get("citations", p.get("citation_count", 0)),
+                        ))
+                    except Exception:
+                        continue
+            if paper_objects:
+                vs.cache_search_results(paper_objects)
+                logger.debug(f"Ingested {len(paper_objects)} papers to vector store cache")
+        except Exception as e:
+            logger.debug(f"Paper ingestion to cache failed: {e}")
+
+    # P0-5: per-run API 调用计数器
+    def get_api_call_count(self) -> int:
+        """获取当前 run 的实际 API 调用次数。"""
+        return self._api_call_count
+
+    def reset_api_call_count(self) -> None:
+        """重置 API 调用计数器（每次工作流开始时调用）。"""
+        self._api_call_count = 0
 
     def get_tool_availability_summary(self, agent_type: str) -> "ToolAvailabilitySummary":
         """Get a summary of tool availability for a specific agent.

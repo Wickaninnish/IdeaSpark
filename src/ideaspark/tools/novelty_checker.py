@@ -74,22 +74,34 @@ class NoveltyChecker:
         api_results, all_fetched_papers = self._check_api(idea)
         
         max_local_sim = max((r["similarity"] for r in local_results), default=0)
-        
+        max_api_sim = max((r["similarity"] for r in api_results), default=0)
+
         # Enhanced: also check combination novelty
         combination_novel = self._check_combination_novelty(idea, api_results)
-        
-        is_novel = (
-            max_local_sim < self.SIMILARITY_THRESHOLD
-            and len(api_results) == 0
-        ) or (
-            # Even if similar papers exist, if the combination is novel, partially novel
-            max_local_sim < self.SIMILARITY_THRESHOLD
-            and combination_novel
-        )
-        
+
+        # H4 fix: the API embedding similarity (0.65-threshold work in _check_api)
+        # must actually gate novelty. Previously only `len(api_results) == 0`
+        # mattered and max_api_sim was discarded. Now all three signals
+        # contribute: an idea is NOT novel if it is highly similar to any
+        # local OR API paper; if neither passes the high-similarity bar it is
+        # novel only when the method+painpoint combination is also novel.
+        local_too_similar = max_local_sim >= self.SIMILARITY_THRESHOLD
+        api_too_similar = max_api_sim >= self.SIMILARITY_THRESHOLD
+
+        if local_too_similar or api_too_similar:
+            is_novel = False
+        elif len(api_results) == 0:
+            # No similar API papers at all -> novel (subject to local check above)
+            is_novel = True
+        else:
+            # Some moderately-similar API papers exist; novel only if the
+            # specific combination has not been published.
+            is_novel = combination_novel
+
         return {
             "is_novel": is_novel,
             "combination_novel": combination_novel,
+            "max_api_similarity": round(max_api_sim, 3),
             "novelty_score": self._calculate_novelty_score(local_results, api_results, combination_novel),
             "local_similar_papers": local_results[:3],
             "api_similar_papers": api_results[:3],

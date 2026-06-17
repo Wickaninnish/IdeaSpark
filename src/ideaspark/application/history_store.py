@@ -1,4 +1,8 @@
-"""Checkpoint manager for workflow pause/resume."""
+"""History store for workflow run records.
+
+Renamed from checkpoint_manager to better reflect its purpose:
+persisting and retrieving research run history, not just checkpoints.
+"""
 
 import json
 import logging
@@ -11,42 +15,23 @@ from ideaspark.config.settings import get_settings
 logger = logging.getLogger(__name__)
 
 
-class CheckpointManager:
-    """Manage workflow checkpoints for pause/resume functionality."""
-    
+class HistoryStore:
+    """Manage workflow run history for pause/resume and review."""
+
     def __init__(self, checkpoint_dir: Optional[Path] = None):
-        """
-        Initialize checkpoint manager.
-        
-        Args:
-            checkpoint_dir: Directory to store checkpoints
-        """
         if checkpoint_dir is None:
             settings = get_settings()
             checkpoint_dir = settings.data_dir / "checkpoints"
         self.checkpoint_dir = Path(checkpoint_dir)
         self.checkpoint_dir.mkdir(parents=True, exist_ok=True)
-    
+
     def save(self, state: dict, checkpoint_id: str, research_topic: str = "") -> Path:
-        """
-        Save workflow state to a checkpoint file.
-
-        Args:
-            state: The ResearchState dict to save
-            checkpoint_id: Unique identifier for this checkpoint
-            research_topic: Research topic/title for this checkpoint
-
-        Returns:
-            Path to the saved checkpoint file
-        """
-        # Try to get research topic from state if not provided
+        """Save workflow state to a checkpoint file."""
         if not research_topic and state:
-            # Try different possible keys for research topic
             research_topic = state.get("research_topic", "")
             if not research_topic:
                 research_topic = state.get("domain", "")
             if not research_topic:
-                # Try to get from config
                 config = state.get("config", {})
                 research_topic = config.get("domain", "")
 
@@ -63,37 +48,21 @@ class CheckpointManager:
 
         logger.info(f"Saved checkpoint: {filepath}")
         return filepath
-    
+
     def load(self, checkpoint_id: str) -> dict:
-        """
-        Load workflow state from a checkpoint.
-        
-        Args:
-            checkpoint_id: ID of the checkpoint to load
-            
-        Returns:
-            The saved state dict
-            
-        Raises:
-            FileNotFoundError: If checkpoint doesn't exist
-        """
+        """Load workflow state from a checkpoint."""
         filepath = self.checkpoint_dir / f"{checkpoint_id}.json"
         if not filepath.exists():
             raise FileNotFoundError(f"Checkpoint not found: {filepath}")
-        
+
         with open(filepath, "r", encoding="utf-8") as f:
             checkpoint_data = json.load(f)
-        
+
         logger.info(f"Loaded checkpoint: {checkpoint_id}")
         return checkpoint_data.get("state", {})
-    
+
     def list_checkpoints(self) -> list[dict]:
-        """
-        List all available checkpoints, sorted by modification time (newest first).
-        
-        Returns:
-            List of checkpoint metadata dicts
-        """
+        """List all available checkpoints, sorted by modification time (newest first)."""
         checkpoints = []
         for filepath in self.checkpoint_dir.glob("*.json"):
             try:
@@ -111,36 +80,23 @@ class CheckpointManager:
         for c in checkpoints:
             c.pop("_mtime", None)
         return checkpoints
-    
+
     def get_latest(self) -> Optional[dict]:
-        """
-        Get the most recent checkpoint state.
-        
-        Returns:
-            Latest state dict, or None if no checkpoints exist
-        """
+        """Get the most recent checkpoint state."""
         checkpoints = self.list_checkpoints()
         if not checkpoints:
             return None
         return self.load(checkpoints[0]["checkpoint_id"])
-    
+
     def delete(self, checkpoint_id: str) -> bool:
-        """
-        Delete a checkpoint.
-        
-        Args:
-            checkpoint_id: ID of the checkpoint to delete
-            
-        Returns:
-            True if deleted, False if not found
-        """
+        """Delete a checkpoint."""
         filepath = self.checkpoint_dir / f"{checkpoint_id}.json"
         if filepath.exists():
             filepath.unlink()
             logger.info(f"Deleted checkpoint: {checkpoint_id}")
             return True
         return False
-    
+
     def _serialize_state(self, state: dict) -> dict:
         """Convert state to JSON-serializable dict."""
         result = {}
@@ -162,7 +118,7 @@ class CheckpointManager:
             else:
                 result[key] = str(value)
         return result
-    
+
     def _safe_serialize(self, value: Any) -> Any:
         """Safely serialize a value to JSON-compatible type (recursive)."""
         if value is None or isinstance(value, (str, int, float, bool)):
@@ -170,9 +126,11 @@ class CheckpointManager:
         if hasattr(value, "to_dict"):
             return value.to_dict()
         if isinstance(value, dict):
-            return {
-                k: self._safe_serialize(v) for k, v in value.items()
-            }
+            return {k: self._safe_serialize(v) for k, v in value.items()}
         if isinstance(value, list):
             return [self._safe_serialize(item) for item in value]
         return str(value)
+
+
+# Backward-compatible alias
+CheckpointManager = HistoryStore

@@ -59,16 +59,26 @@ class DuckDuckGoClient:
         logger.info(f"DuckDuckGo searching: query='{query}', max_results={max_results}")
 
         try:
-            from duckduckgo_search import DDGS
+            from ddgs import DDGS
 
             results = []
             with DDGS() as ddgs:
-                search_results = ddgs.text(
-                    keywords=query,
-                    region=region,
-                    timelimit=time_range,
-                    max_results=max_results,
-                )
+                # 兼容适配：新版 ddgs 使用 query 位置参数，旧版使用 keywords 关键字参数
+                try:
+                    search_results = ddgs.text(
+                        query,
+                        region=region,
+                        timelimit=time_range,
+                        max_results=max_results,
+                    )
+                except TypeError:
+                    # 旧版 ddgs 使用 keywords 关键字参数
+                    search_results = ddgs.text(
+                        keywords=query,
+                        region=region,
+                        timelimit=time_range,
+                        max_results=max_results,
+                    )
                 for r in search_results:
                     results.append({
                         "title": r.get("title", ""),
@@ -76,13 +86,13 @@ class DuckDuckGoClient:
                         "snippet": r.get("body", ""),
                     })
 
-            logger.info(f"DuckDuckGo found {len(results)} results")
+            logger.info(f"DuckDuckGo found {len(results)} results (backend: ddgs)")
             return results
 
         except ImportError:
             logger.error(
-                "duckduckgo-search not installed. "
-                "Install with: pip install duckduckgo-search"
+                "ddgs not installed. "
+                "Install with: pip install ddgs"
             )
             return []
         except Exception as e:

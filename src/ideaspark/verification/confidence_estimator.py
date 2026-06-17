@@ -40,6 +40,24 @@ class ConfidenceEstimator:
         """Initialize Confidence Estimator."""
         self.settings = get_settings()
 
+    @staticmethod
+    def _is_grounded(ev) -> bool:
+        """Whether an evidence item was reconciled against a retrieved document.
+
+        H3: VerificationAgent tags each EvidenceItem with a `grounded` boolean
+        after cross-checking it against self._collected_papers. Items lacking
+        the attribute (e.g. produced by a path that didn't reconcile) default to
+        ungrounded so they cannot inflate confidence gates.
+        """
+        return bool(getattr(ev, "grounded", False))
+
+    @classmethod
+    def _count_grounded_evidence(cls, verdicts: list[ClaimVerdict]) -> int:
+        """Total number of grounded evidence items across all verdicts (H3)."""
+        return sum(
+            1 for v in verdicts for ev in v.evidence if cls._is_grounded(ev)
+        )
+
     def estimate(
         self,
         idea: IdeaProposal,
@@ -150,7 +168,16 @@ class ConfidenceEstimator:
         novelty_delta = alignment.get("novelty_delta", 0.5)
         base += novelty_delta * 0.2
 
-        return max(0.0, min(1.0, base))
+        base = max(0.0, min(1.0, base))
+
+        # H3d: optimistic-prior guard. An idea with NO grounded evidence has not
+        # actually been checked against prior art, so the high base (0.8) is
+        # unjustified. Cap such results at a neutral 0.5 instead of letting an
+        # unverified idea sail through the novelty gate.
+        if self._count_grounded_evidence(verdicts) == 0:
+            base = min(base, 0.5)
+
+        return base
 
     def _compute_feasibility_confidence(
         self,
@@ -189,7 +216,15 @@ class ConfidenceEstimator:
                 if ev.relation_type == RelationType.SUPPORTS and ev.source in ("github", "search_code"):
                     base += 0.1
 
-        return max(0.0, min(1.0, base))
+        base = max(0.0, min(1.0, base))
+
+        # H3d: optimistic-prior guard. With NO grounded evidence, feasibility was
+        # not actually validated (no real code/library/API checks landed), so the
+        # 0.6 base is unjustified. Cap at a neutral 0.5.
+        if self._count_grounded_evidence(verdicts) == 0:
+            base = min(base, 0.5)
+
+        return base
 
     def _compute_evidence_density(
         self,
@@ -197,14 +232,19 @@ class ConfidenceEstimator:
         verdicts: list[ClaimVerdict],
     ) -> float:
         """Compute evidence density score.
-        
+
         Measures how well-supported the verification is by evidence.
+
+        H3: counts ONLY grounded evidence items (those reconciled against
+        documents the tools actually returned). This closes the gameability
+        hole where the LLM inflated the gate by emitting more evidence dicts
+        that were never backed by a real retrieval.
         """
         if not claims:
             return 0.0
 
-        total_evidence = sum(len(v.evidence) for v in verdicts)
-        # Ideal: at least 2 pieces of evidence per claim
+        total_evidence = self._count_grounded_evidence(verdicts)
+        # Ideal: at least 2 pieces of grounded evidence per claim
         ideal_count = len(claims) * 2
         density = total_evidence / max(ideal_count, 1)
 

@@ -40,6 +40,11 @@ def create_sidebar(current_path: str = "/"):
                 on_click=lambda: ui.navigate.to("/results"),
             ).classes(_nav_classes("/results")).props(f"{nav_props} aria-label='结果查看 - 查看研究结果'").tooltip("查看研究结果")
             ui.button(
+                "反馈面板",
+                icon="insights",
+                on_click=lambda: ui.navigate.to("/dashboard"),
+            ).classes(_nav_classes("/dashboard")).props(f"{nav_props} aria-label='反馈面板 - 查看想法质量反馈统计'").tooltip("查看想法质量反馈统计")
+            ui.button(
                 "设置",
                 icon="settings",
                 on_click=lambda: ui.navigate.to("/settings"),

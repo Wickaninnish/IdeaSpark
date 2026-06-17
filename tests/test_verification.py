@@ -614,17 +614,27 @@ class TestWorkflowEdges:
         assert route_verification_decision(state) == "accept"
 
     def test_route_verification_decision_refine(self):
-        """Should route to 'refine' for targeted_refinement."""
+        """Should route to 'refine' for targeted_refinement (with budget available)."""
         from ideaspark.graph.edges import route_verification_decision
 
-        state = {"verification_decision_action": "targeted_refinement"}
+        # A refine route requires remaining search budget; with 0 budget the
+        # router correctly falls back to accept (cannot refine without budget).
+        state = {
+            "verification_decision_action": "targeted_refinement",
+            "verification_search_budget": 5,
+            "verification_round": 1,
+        }
         assert route_verification_decision(state) == "refine"
 
     def test_route_verification_decision_search(self):
-        """Should route to 'search' for continue_search."""
+        """Should route to 'search' for continue_search (with budget available)."""
         from ideaspark.graph.edges import route_verification_decision
 
-        state = {"verification_decision_action": "continue_search"}
+        state = {
+            "verification_decision_action": "continue_search",
+            "verification_search_budget": 5,
+            "verification_round": 1,
+        }
         assert route_verification_decision(state) == "search"
 
     def test_route_verification_decision_reject(self):
@@ -634,16 +644,19 @@ class TestWorkflowEdges:
         state = {"verification_decision_action": "reject"}
         assert route_verification_decision(state) == "reject"
 
-    def test_should_use_verification_feature_flag(self):
-        """Feature flag should control routing."""
-        from ideaspark.graph.edges import should_use_verification
+    def test_route_verification_decision_failed_fails_closed(self):
+        """H2: a verification crash (verification_failed) must NOT force-accept."""
+        from ideaspark.graph.edges import route_verification_decision
 
-        with patch("ideaspark.graph.edges.get_settings") as mock_settings:
-            mock_settings.return_value = MagicMock(verification_enabled=True)
-            assert should_use_verification({}) == "new_system"
+        state = {"verification_decision_action": "verification_failed"}
+        assert route_verification_decision(state) == "reject"
 
-            mock_settings.return_value = MagicMock(verification_enabled=False)
-            assert should_use_verification({}) == "legacy"
+    def test_route_verification_decision_unknown_fails_closed(self):
+        """H2: an unrecognized action must fail closed (reject), not accept."""
+        from ideaspark.graph.edges import route_verification_decision
+
+        state = {"verification_decision_action": "totally_unexpected"}
+        assert route_verification_decision(state) == "reject"
 
 
 # ============================================================================

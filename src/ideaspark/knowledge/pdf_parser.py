@@ -10,6 +10,36 @@ import httpx
 logger = logging.getLogger(__name__)
 
 
+def normalize_arxiv_url(url: str) -> str:
+    """Normalize arXiv URLs to canonical HTTPS PDF format.
+
+    Handles:
+    - http:// -> https://
+    - arxiv.org/abs/ -> arxiv.org/pdf/
+    - Ensures .pdf suffix for PDF download URLs
+
+    Args:
+        url: Any arXiv URL
+
+    Returns:
+        Normalized HTTPS PDF URL
+    """
+    if not url or "arxiv.org" not in url:
+        return url
+
+    # Force HTTPS
+    url = url.replace("http://arxiv.org", "https://arxiv.org")
+
+    # Convert abs page to PDF download URL
+    if "arxiv.org/abs/" in url:
+        arxiv_id = url.split("arxiv.org/abs/")[-1].strip("/")
+        url = f"https://arxiv.org/pdf/{arxiv_id}.pdf"
+    elif "arxiv.org/pdf/" in url and not url.endswith(".pdf"):
+        url = url + ".pdf"
+
+    return url
+
+
 class PDFParser:
     """Parse PDF papers to extract key sections using PyMuPDF."""
     
@@ -104,25 +134,24 @@ class PDFParser:
     def download_arxiv_pdf(self, url: str, save_dir: Path) -> Optional[Path]:
         """
         Download a PDF from arXiv.
-        
+
         Args:
-            url: arXiv URL (abs or pdf)
+            url: arXiv URL (abs or pdf, http or https)
             save_dir: Directory to save the downloaded PDF
-            
+
         Returns:
             Path to downloaded PDF, or None on failure
         """
-        # Convert abs URL to pdf URL
-        pdf_url = url
-        if "arxiv.org/abs/" in url:
-            arxiv_id = url.split("arxiv.org/abs/")[-1].strip("/")
-            pdf_url = f"https://arxiv.org/pdf/{arxiv_id}.pdf"
-        elif "arxiv.org/pdf/" not in url:
+        # Normalize URL first (http->https, abs->pdf)
+        url = normalize_arxiv_url(url)
+
+        # Validate it's an arXiv PDF URL after normalization
+        if "arxiv.org/pdf/" not in url:
             logger.warning(f"Not a recognized arXiv URL: {url}")
             return None
-        
+
         # Extract filename from arxiv ID
-        arxiv_id = pdf_url.split("/pdf/")[-1].replace(".pdf", "").replace("/", "_")
+        arxiv_id = url.split("/pdf/")[-1].replace(".pdf", "").replace("/", "_")
         save_path = save_dir / f"{arxiv_id}.pdf"
         
         if save_path.exists():
@@ -133,7 +162,7 @@ class PDFParser:
         
         try:
             with httpx.Client(timeout=60.0, follow_redirects=True) as client:
-                response = client.get(pdf_url)
+                response = client.get(url)
                 response.raise_for_status()
                 
                 save_path.write_bytes(response.content)
@@ -141,7 +170,7 @@ class PDFParser:
                 return save_path
                 
         except Exception as e:
-            logger.error(f"Failed to download PDF from {pdf_url}: {e}")
+            logger.error(f"Failed to download PDF from {url}: {e}")
             return None
     
     def parse_multiple(self, pdf_paths: list[Path]) -> list[dict]:

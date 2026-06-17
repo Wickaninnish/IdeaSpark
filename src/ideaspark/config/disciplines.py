@@ -1,8 +1,11 @@
 """学科配置模块 - 定义各学科的元数据、期刊列表、搜索策略等"""
 import json
+import logging
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -94,7 +97,8 @@ def _get_disciplines_path() -> Path:
         from ideaspark.config.settings import get_settings
         settings = get_settings()
         return settings.disciplines_path
-    except Exception:
+    except Exception as e:
+        logger.debug(f"Failed to get disciplines path from settings, using fallback: {e}")
         # Fallback to default path
         return Path(__file__).parent.parent.parent.parent / "data" / "disciplines.json"
 
@@ -171,7 +175,8 @@ def _load_disciplines_from_json() -> Optional[dict[str, DisciplineConfig]]:
             disciplines[discipline_id] = _dict_to_discipline(config_data)
         
         return disciplines
-    except Exception:
+    except Exception as e:
+        logger.warning(f"Failed to load disciplines from JSON {json_path}: {e}")
         return None
 
 

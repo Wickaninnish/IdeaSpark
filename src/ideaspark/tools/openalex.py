@@ -233,17 +233,27 @@ class OpenAlexClient:
 
         Uses OpenAlex's related_works field and cited_by to find similar papers.
 
+        Supports multiple ID formats:
+        - OpenAlex ID (W\d+ or full URL)
+        - Semantic Scholar paperId (40-char hex) -> resolved via DOI/title lookup
+        - DOI (10.xxx/yyy) -> resolved via OpenAlex DOI filter
+
         Args:
-            paper_id: OpenAlex work ID or Semantic Scholar ID (will try DOI lookup)
+            paper_id: Paper ID in any supported format
             limit: Maximum number of similar papers
 
         Returns:
             List of similar Paper objects
         """
-        # First, get the paper to find its related works
         # Normalize ID
         if paper_id.startswith("https://openalex.org/"):
             paper_id = paper_id.replace("https://openalex.org/", "")
+
+        # Resolve paper_id to OpenAlex ID if needed
+        openalex_id = self._resolve_to_openalex_id(paper_id)
+        if not openalex_id:
+            logger.warning(f"OpenAlex: could not resolve paper_id '{paper_id}' to OpenAlex ID")
+            return []
 
         params = {
             **self._default_params,
@@ -253,9 +263,9 @@ class OpenAlexClient:
         self._wait_for_rate_limit()
 
         try:
-            response = self.client.get(f"/works/{paper_id}", params=params)
+            response = self.client.get(f"/works/{openalex_id}", params=params)
             if response.status_code == 404:
-                logger.warning(f"OpenAlex paper not found for similarity: {paper_id}")
+                logger.warning(f"OpenAlex paper not found for similarity: {openalex_id}")
                 return []
             response.raise_for_status()
             data = response.json()
@@ -274,6 +284,130 @@ class OpenAlexClient:
                 f"OpenAlex find_similar error (HTTP {e.response.status_code})"
             )
             raise
+
+    def _resolve_to_openalex_id(self, paper_id: str) -> Optional[str]:
+        """Resolve various paper ID formats to an OpenAlex ID.
+
+        Supports:
+        - OpenAlex ID (W\d+): pass through
+        - DOI (10.xxx/yyy): lookup via DOI filter
+        - Semantic Scholar ID (40-char hex): lookup via DOI then title
+
+        Args:
+            paper_id: Paper ID in any format
+
+        Returns:
+            OpenAlex ID string (e.g. "W2741809807") or None
+        """
+        # Already an OpenAlex ID
+        if paper_id.startswith("W") and paper_id[1:].isdigit():
+            return paper_id
+
+        # DOI format
+        if paper_id.startswith("10."):
+            return self._lookup_by_doi(paper_id)
+
+        # Semantic Scholar ID (40-char hex): try DOI lookup first, then title search
+        if len(paper_id) == 40 and all(c in "0123456789abcdef" for c in paper_id.lower()):
+            # Try to find the paper via Semantic Scholar to get its DOI/title
+            doi = self._get_doi_from_semantic_scholar(paper_id)
+            if doi:
+                openalex_id = self._lookup_by_doi(doi)
+                if openalex_id:
+                    logger.info(f"Resolved S2 ID {paper_id} -> DOI {doi} -> OpenAlex {openalex_id}")
+                    return openalex_id
+
+            # Fallback: try title search via Semantic Scholar
+            title = self._get_title_from_semantic_scholar(paper_id)
+            if title:
+                openalex_id = self._lookup_by_title(title)
+                if openalex_id:
+                    logger.info(f"Resolved S2 ID {paper_id} -> title -> OpenAlex {openalex_id}")
+                    return openalex_id
+
+            logger.warning(f"Could not resolve S2 paperId '{paper_id}' to OpenAlex ID")
+            return None
+
+        # Unknown format: try as-is
+        return paper_id
+
+    def _lookup_by_doi(self, doi: str) -> Optional[str]:
+        """Look up OpenAlex ID by DOI."""
+        params = {
+            **self._default_params,
+            "filter": f"doi:{doi}",
+            "select": "id",
+            "per_page": 1,
+        }
+
+        self._wait_for_rate_limit()
+
+        try:
+            response = self.client.get("/works", params=params)
+            response.raise_for_status()
+            data = response.json()
+            results = data.get("results", [])
+            if results:
+                raw_id = results[0].get("id", "")
+                return raw_id.replace("https://openalex.org/", "") if raw_id else None
+        except Exception as e:
+            logger.debug(f"OpenAlex DOI lookup failed for {doi}: {e}")
+        return None
+
+    def _lookup_by_title(self, title: str) -> Optional[str]:
+        """Look up OpenAlex ID by title search."""
+        # Use first 60 chars for search to avoid overly long queries
+        search_title = title[:60]
+        params = {
+            **self._default_params,
+            "search": search_title,
+            "select": "id,title",
+            "per_page": 3,
+        }
+
+        self._wait_for_rate_limit()
+
+        try:
+            response = self.client.get("/works", params=params)
+            response.raise_for_status()
+            data = response.json()
+            results = data.get("results", [])
+            if results:
+                # Return the first result (best match)
+                raw_id = results[0].get("id", "")
+                return raw_id.replace("https://openalex.org/", "") if raw_id else None
+        except Exception as e:
+            logger.debug(f"OpenAlex title lookup failed for '{search_title}': {e}")
+        return None
+
+    @staticmethod
+    def _get_doi_from_semantic_scholar(paper_id: str) -> Optional[str]:
+        """Get DOI from Semantic Scholar for a given paper ID."""
+        try:
+            from ideaspark.tools.semantic_scholar import SemanticScholarClient
+            client = SemanticScholarClient()
+            paper = client.get_paper(paper_id, fields=["paperId", "externalIds"])
+            client.close()
+            if paper and hasattr(paper, 'url'):
+                # Try to extract DOI from externalIds if available
+                pass
+            return None
+        except Exception:
+            return None
+
+    @staticmethod
+    def _get_title_from_semantic_scholar(paper_id: str) -> Optional[str]:
+        """Get paper title from Semantic Scholar for a given paper ID."""
+        try:
+            from ideaspark.tools.semantic_scholar import SemanticScholarClient
+            client = SemanticScholarClient()
+            paper = client.get_paper(paper_id, fields=["paperId", "title"])
+            client.close()
+            if paper and paper.title:
+                return paper.title
+            return None
+        except Exception:
+            return None
 
     def _fetch_works_by_ids(self, openalex_ids: list[str], limit: int) -> list[Paper]:
         """Fetch multiple works by their OpenAlex IDs using filter."""

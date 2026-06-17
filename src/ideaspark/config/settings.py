@@ -1,6 +1,7 @@
 """Settings configuration for IdeaSpark using Pydantic."""
 
 import sys
+from datetime import datetime
 from pathlib import Path
 from typing import Optional
 
@@ -85,6 +86,10 @@ class Settings(BaseSettings):
         default="",
         description="Model for general tasks (translation, formatting). Falls back to deepseek_model if empty."
     )
+    fast_model: str = Field(
+        default="deepseek-v4-flash",
+        description="Fast model for claim extraction, fast verification, creative tasks. Falls back to deepseek_model if empty."
+    )
 
     # Semantic Scholar API Configuration
     semantic_scholar_api_key: str = Field(
@@ -124,8 +129,8 @@ class Settings(BaseSettings):
 
     # Papers With Code API Configuration
     pwc_api_url: str = Field(
-        default="https://paperswithcode.com/api/v1",
-        description="Papers With Code API base URL"
+        default="https://paperswithcode.com/api/v2",
+        description="Papers With Code API base URL (v2)"
     )
     
     # arXiv Configuration
@@ -174,7 +179,7 @@ class Settings(BaseSettings):
         description="Whether to enable Agent autonomous search (tool calling)"
     )
     agent_max_tool_rounds: int = Field(
-        default=6,
+        default=5,
         description="Maximum tool call rounds per Agent invocation"
     )
     search_cache_ttl_hours: int = Field(
@@ -214,13 +219,17 @@ class Settings(BaseSettings):
         default="",
         description="Research domain focus"
     )
+    candidate_count: int = Field(
+        default=2,
+        description="每次痛点迭代生成的候选想法数量 (原默认3，优化为2以减少串行LLM调用)"
+    )
     max_iterations: int = Field(
         default=10,
-        description="Maximum iterations for ideation loop"
+        description="Maximum painpoint iterations; forces accept when reached"
     )
     score_threshold: float = Field(
         default=4.0,
-        description="Minimum score threshold for accepting ideas"
+        description="Minimum score (1-5) for accepting ideas; maps to confidence 0.2-1.0"
     )
     
     # Paper Search Configuration
@@ -237,9 +246,30 @@ class Settings(BaseSettings):
         description="Top venues to search for papers"
     )
     paper_year_start: int = Field(default=2021, description="Start year for paper search")
-    paper_year_end: int = Field(default=2026, description="End year for paper search")
-    paper_count: int = Field(default=50, description="Number of papers to fetch")
-    retrieve_top_k: int = Field(default=5, description="Number of papers to retrieve for idea generation")
+    paper_year_end: int = Field(default=0, description="End year for paper search (0 = auto-detect current year)")
+    paper_count: int = Field(default=100, description="Number of papers to fetch")
+    retrieve_top_k: int = Field(default=40, description="Number of papers to retrieve per painpoint (reranked by composite score, passed to proposal references)")
+    retrieve_min_citations: int = Field(
+        default=0,
+        description="Minimum citation count for retrieved papers (0 = no filter). Set to e.g. 5 to exclude arXiv preprints with zero citations."
+    )
+    # P1-1: 将魔法数字提升为 settings 字段
+    online_candidate_cap: int = Field(
+        default=50,
+        description="在线检索候选数上限（top_k*3 与此值取较小值）"
+    )
+    funnel_threat_top_n: int = Field(
+        default=10,
+        description="funnel_recall 威胁论文 Top-N"
+    )
+    pdf_enrich_count: int = Field(
+        default=5,
+        description="PDF 全文增强覆盖的论文数量"
+    )
+    retrieval_citation_weight: float = Field(
+        default=0.4,
+        description="Weight of citation count in composite ranking (0-1). 0 = pure similarity, 1 = pure citation. Default 0.4."
+    )
     
     # CRAG Retrieval Evaluation Configuration
     crag_enabled: bool = Field(
@@ -284,11 +314,23 @@ class Settings(BaseSettings):
     # === Research Verification Runtime Configuration ===
     verification_enabled: bool = Field(
         default=True,
-        description="启用新验证系统(False则退回旧LLM打分)"
+        description="启用验证系统(始终启用，保留配置以兼容旧配置文件)"
+    )
+    verification_l0_enabled: bool = Field(
+        default=True,
+        description="启用 Level 0 廉价筛查（embedding overlap, 无 LLM 调用）"
+    )
+    verification_l0_kill_threshold: float = Field(
+        default=0.85,
+        description="L0 筛查: overlap > 此值 → reject (想法与已有论文过于相似)"
+    )
+    verification_l1_enabled: bool = Field(
+        default=True,
+        description="启用 Level 1 快速验证（v4-flash, top-3 claims）"
     )
     verification_max_rounds: int = Field(
-        default=5,
-        description="最大验证轮次"
+        default=2,
+        description="最大验证轮次 (原默认5，优化为2以减少低收益refinement循环)"
     )
     verification_novelty_threshold: float = Field(
         default=0.75,
@@ -313,6 +355,81 @@ class Settings(BaseSettings):
     verification_search_budget: int = Field(
         default=30,
         description="验证阶段搜索预算"
+    )
+    ideation_search_budget: int = Field(
+        default=20,
+        description="构思阶段每个痛点的检索预算（API 调用次数），每次选择新痛点时重置"
+    )
+
+    # === Funnel Retrieval Architecture ===
+    funnel_enabled: bool = Field(
+        default=True,
+        description="启用漏斗检索架构（broad recall + multi-view + threat scoring）。"
+                    "默认开启：这是最佳检索路径（多视角评分 + embedding 去重）。"
+                    "FunnelCoordinator 每个 stage 均 fail-open（try/except 返回部分结果），"
+                    "启用不会导致整体 run 崩溃。"
+    )
+    funnel_query_count: int = Field(
+        default=5,
+        description="Stage1: 查询视角数量 (3-10)"
+    )
+    funnel_broad_per_query: int = Field(
+        default=20,
+        description="Stage2: 每视角最大论文数"
+    )
+    funnel_broad_max_total: int = Field(
+        default=150,
+        description="Stage2: 广谱召回总数上限"
+    )
+    funnel_multi_view_top_n: int = Field(
+        default=100,
+        description="Stage4: 多视角评分论文数"
+    )
+    funnel_threat_llm_top_n: int = Field(
+        default=20,
+        description="Stage5: LLM威胁评分论文数"
+    )
+    funnel_final_threat_n: int = Field(
+        default=5,
+        description="Stage6: 最终威胁论文数（送入 R1 深度审计）"
+    )
+    funnel_stage1_enabled: bool = Field(
+        default=True,
+        description="Stage1: 多查询扩展"
+    )
+    funnel_stage2_enabled: bool = Field(
+        default=True,
+        description="Stage2: 广谱召回"
+    )
+    funnel_stage5_enabled: bool = Field(
+        default=True,
+        description="Stage5: LLM威胁评分"
+    )
+
+    # === Runtime Governor Configuration ===
+    governor_time_budget_minutes: int = Field(
+        default=30,
+        description="总运行时间预算（分钟），超时则 Governor 强制停止"
+    )
+    governor_pivot_threshold: float = Field(
+        default=0.45,
+        description="Governor pivot 阈值：连续 refinement 后置信度低于此值则建议 pivot (原0.3，提高到0.45以更早pivot)"
+    )
+    governor_plateau_window: int = Field(
+        default=1,
+        description="Governor plateau 检测窗口：连续 N 轮改善 < epsilon 则停止 (原2，收紧为1)"
+    )
+
+    # Timing & Observability Configuration
+    timing_trace_enabled: bool = Field(
+        default=True,
+        description="启用节点级与 agent 级耗时埋点，输出 timing_trace.jsonl"
+    )
+
+    # P1-5: 并行验证 worker 数
+    verification_parallel_workers: int = Field(
+        default=3,
+        description="L2 验证并行 worker 数（受 API 供应商 RPM/TPM 限制约束，建议 3-4）"
     )
 
     # Logging Configuration
@@ -354,6 +471,11 @@ class Settings(BaseSettings):
             _resolve(self.chroma_persist_dir, self.data_dir / "vectordb"),
         )
     
+    @property
+    def effective_paper_year_end(self) -> int:
+        """Return paper_year_end, auto-detecting current year if set to 0."""
+        return self.paper_year_end if self.paper_year_end > 0 else datetime.now().year
+
     @property
     def papers_dir(self) -> Path:
         """Directory for paper metadata cache."""

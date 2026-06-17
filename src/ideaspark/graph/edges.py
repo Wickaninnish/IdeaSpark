@@ -1,112 +1,12 @@
 """LangGraph conditional edges for IdeaSpark workflow."""
 
+import logging
 from typing import Literal
 
 from ideaspark.config.settings import get_settings
 from ideaspark.graph.state import ResearchState
 
-
-def should_continue_iteration(state: ResearchState) -> Literal["continue", "finish"]:
-    """
-    Determine whether to continue iteration or finish.
-    """
-    if state.get("should_continue", True):
-        return "continue"
-    else:
-        return "finish"
-
-
-def should_refine_or_proceed(state: ResearchState) -> Literal["refine", "feasibility"]:
-    """
-    After review, decide whether to refine the idea or proceed to feasibility check.
-    
-    Refine if:
-    - Review decision is 'Revise'
-    - Refine count < 2 (max 2 refinement rounds)
-    
-    Otherwise proceed to code feasibility check.
-    """
-    review = state.get("review_result")
-    refine_count = state.get("refine_count", 0)
-    
-    if review and review.decision.value == "Revise" and refine_count < 2:
-        return "refine"
-    return "feasibility"
-
-
-def check_has_painpoint(state: ResearchState) -> Literal["has_painpoint", "no_painpoint"]:
-    """
-    Check if a painpoint is selected.
-    
-    Args:
-        state: Current research state
-        
-    Returns:
-        "has_painpoint" if selected, "no_painpoint" otherwise
-    """
-    if state.get("painpoint"):
-        return "has_painpoint"
-    return "no_painpoint"
-
-
-def check_has_idea(state: ResearchState) -> Literal["has_idea", "no_idea"]:
-    """
-    Check if an idea was generated.
-    
-    Args:
-        state: Current research state
-        
-    Returns:
-        "has_idea" if generated, "no_idea" otherwise
-    """
-    if state.get("current_idea"):
-        return "has_idea"
-    return "no_idea"
-
-
-def check_error(state: ResearchState) -> Literal["error", "ok"]:
-    """
-    Check if there's an error in the state.
-    
-    Args:
-        state: Current research state
-        
-    Returns:
-        "error" if error occurred, "ok" otherwise
-    """
-    if state.get("error_message"):
-        return "error"
-    return "ok"
-
-
-def route_experiment_type(state: ResearchState) -> Literal["code", "theory"]:
-    """
-    Route based on experiment type.
-    
-    Args:
-        state: Current research state
-        
-    Returns:
-        "code" for code-required experiments, "theory" for theoretical
-    """
-    if state.get("experiment_type") == "code_required":
-        return "code"
-    return "theory"
-
-
-def route_user_completed(state: ResearchState) -> Literal["done", "wait"]:
-    """
-    Check if user has completed experiments.
-    
-    Args:
-        state: Current research state
-        
-    Returns:
-        "done" if completed, "wait" if still pending
-    """
-    if state.get("user_experiment_completed"):
-        return "done"
-    return "wait"
+logger = logging.getLogger(__name__)
 
 
 # ============================================================
@@ -114,21 +14,84 @@ def route_user_completed(state: ResearchState) -> Literal["done", "wait"]:
 # ============================================================
 
 
-def should_use_verification(state: ResearchState) -> Literal["new_system", "legacy"]:
-    """Route between new verification system and legacy LLM scoring.
-    
-    Uses settings.verification_enabled as feature flag.
-    
-    Args:
-        state: Current research state
-        
-    Returns:
-        "new_system" if verification enabled, "legacy" otherwise
+def route_screening(state: ResearchState) -> Literal["pass", "reject", "give_up"]:
+    """Route after Level 0 screening.
+
+    If L0 screening disabled or idea passes, proceed to claim extraction.
+    If rejected, go back to select_painpoint for a new iteration — unless we've
+    exhausted max_iterations, in which case "give_up" → finalize best-so-far
+    (M5: avoids looping to GraphRecursionError on persistent rejection).
     """
-    settings = get_settings()
-    if settings.verification_enabled:
-        return "new_system"
-    return "legacy"
+    screening_result = state.get("screening_result")
+    if screening_result and isinstance(screening_result, dict):
+        if screening_result.get("action") == "reject":
+            iteration = state.get("iteration", 0)
+            max_iterations = state.get("max_iterations", 10)
+            if iteration >= max_iterations:
+                return "give_up"
+            return "reject"
+    return "pass"
+
+
+def route_fast_verify(state: ResearchState) -> Literal["proceed", "preview_stop", "reject", "give_up"]:
+    """Route after Level 1 fast verification.
+
+    If L1 disabled or verification passed:
+      - output_mode == "fast_preview" → "preview_stop" (skip L2 loop, go straight
+        to finalize_idea; output = idea + funnel threats + L1 check)
+      - otherwise → "proceed" to full L2 verification.
+    If rejected, go back to select_painpoint — unless max_iterations exhausted,
+    in which case "give_up" → finalize best-so-far (M5: avoid recursion crash).
+    """
+    result = state.get("fast_verify_result")
+    if result and isinstance(result, dict):
+        if result.get("action") == "reject":
+            iteration = state.get("iteration", 0)
+            max_iterations = state.get("max_iterations", 10)
+            if iteration >= max_iterations:
+                return "give_up"
+            return "reject"
+    if state.get("output_mode") == "fast_preview":
+        return "preview_stop"
+    return "proceed"
+
+
+def route_after_finalize(
+    state: ResearchState,
+) -> list[str] | Literal["stop", "proposal", "plan"]:
+    """Route after finalize_idea based on output_mode (run depth).
+
+    - "fast_preview" / "validated_idea" → "stop" (END): idea is the deliverable.
+    - "proposal" → "proposal": generate the research proposal only.
+    - "full" → ["plan", "proposal"]: fan out to experiment planning ∥ proposal.
+
+    Returning a list triggers parallel fan-out to multiple downstream nodes.
+    """
+    mode = state.get("output_mode", "validated_idea")
+    if mode == "proposal":
+        return "proposal"
+    if mode == "full":
+        return ["plan", "proposal"]
+    # fast_preview, validated_idea, or anything unexpected → stop
+    return "stop"
+
+
+def route_final_audit(state: ResearchState) -> Literal["pass", "reject", "give_up"]:
+    """Route after Level 3 final audit.
+
+    If audit passes (pass or conditional_pass), proceed to finalize_idea.
+    If audit rejects, go back to select_painpoint — unless max_iterations
+    exhausted, in which case "give_up" → finalize best-so-far (M5).
+    """
+    result = state.get("audit_result")
+    if result and isinstance(result, dict):
+        if result.get("verdict") == "reject":
+            iteration = state.get("iteration", 0)
+            max_iterations = state.get("max_iterations", 10)
+            if iteration >= max_iterations:
+                return "give_up"
+            return "reject"
+    return "pass"
 
 
 def route_verification_decision(
@@ -142,22 +105,94 @@ def route_verification_decision(
     - "search" → verify_claims again (with remaining budget)
     - "reject" → restart from select_painpoint
     
+    Includes hard-limit safety nets:
+    - iteration >= max_iterations → force accept (business iteration limit)
+    - verification_round >= max_rounds → force accept
+    - remaining_budget <= 0 and action not accept/reject → conditional_accept
+    
     Args:
         state: Current research state
         
     Returns:
         One of: "accept", "refine", "search", "reject"
     """
+    # Hard-limit safety nets to prevent infinite loops
+    settings = get_settings()
+    v_round = state.get("verification_round", 0)
+    max_rounds = settings.verification_max_rounds
+    remaining_budget = state.get("verification_search_budget", 0)
+    iteration = state.get("iteration", 0)
+    max_iterations = state.get("max_iterations", 10)
+
+    # Business iteration limit: if we've tried too many painpoints, stop
+    if iteration >= max_iterations:
+        logger.info(
+            f"[route_verification_decision] Iteration {iteration} >= max {max_iterations}, forcing accept"
+        )
+        return "accept"
+
+    if v_round >= max_rounds:
+        # Max rounds reached — check score_threshold before forcing accept
+        # score_threshold (1-5) maps to confidence threshold (0.2-1.0)
+        score_threshold = state.get("score_threshold", 4.0)
+        confidence_threshold = min(1.0, score_threshold / 5.0)
+        verification_result = state.get("verification_result")
+        if verification_result and isinstance(verification_result, dict):
+            overall_conf = verification_result.get("overall_confidence", 0)
+            if overall_conf < confidence_threshold:
+                logger.info(
+                    f"[route_verification_decision] Max rounds reached but confidence "
+                    f"{overall_conf:.2f} < threshold {confidence_threshold:.2f}, rejecting"
+                )
+                return "reject"
+        return "accept"
+
     action = state.get("verification_decision_action", "")
+
+    if action == "verification_failed":
+        # H2: verification crashed / produced no result. Fail CLOSED — reject this
+        # painpoint and try another rather than force-accepting an unvalidated idea.
+        logger.error(
+            "[route_verification_decision] verification_failed — verification did not "
+            "produce a usable result; rejecting (fail-closed) to try a different painpoint"
+        )
+        return "reject"
 
     if action == "accept":
         return "accept"
+    elif action == "conditional_accept":
+        # CONDITIONAL_ACCEPT: accept but mark as having insufficient evidence
+        # Still proceeds to final_audit which will add risk warnings
+        return "accept"
     elif action == "targeted_refinement":
+        # P0-4: 首轮低置信度直接 pivot，跳过无意义的 refinement
+        if v_round == 0:
+            vr = state.get("verification_result")
+            if vr and isinstance(vr, dict):
+                overall_conf = vr.get("overall_confidence", 1.0)
+                if overall_conf < settings.governor_pivot_threshold:
+                    logger.info(
+                        f"[route_verification_decision] 首轮置信度 {overall_conf:.2f} < "
+                        f"pivot 阈值 {settings.governor_pivot_threshold:.2f}，直接 pivot"
+                    )
+                    return "reject"
+        # Safety net: no budget remaining, force accept
+        if remaining_budget <= 0:
+            return "accept"
         return "refine"
     elif action == "continue_search":
+        # Safety net: no budget remaining, force accept
+        if remaining_budget <= 0:
+            return "accept"
         return "search"
     elif action == "reject":
         return "reject"
     else:
-        # Default: accept if confidence is reasonable
-        return "accept"
+        # H2: Unknown/missing action — fail CLOSED. A verification state we don't
+        # recognize must NOT be treated as a validated idea; reject and try another
+        # painpoint rather than presenting a broken idea as accepted.
+        logger.error(
+            f"[route_verification_decision] Unrecognized action {action!r}; "
+            "rejecting (fail-closed)"
+        )
+        return "reject"

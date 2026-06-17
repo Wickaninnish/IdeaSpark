@@ -6,7 +6,8 @@ Decides the next verification action based on current state:
 - Targeted refinement (specific failures)
 - Reject (irrecoverable failures)
 
-Also implements termination conditions to prevent infinite loops.
+Uses RuntimeGovernor for global runtime control (time budget, plateau, pivot).
+Also implements termination conditions as defense-in-depth.
 """
 
 import logging
@@ -14,6 +15,7 @@ from typing import Optional
 
 from ideaspark.config.settings import get_settings
 from ideaspark.models import VerificationAction, VerificationResult
+from ideaspark.verification.runtime_governor import RuntimeGovernor
 
 logger = logging.getLogger(__name__)
 
@@ -21,22 +23,22 @@ logger = logging.getLogger(__name__)
 class VerificationPlanner:
     """Decision engine for the verification loop.
     
-    Implements four termination conditions:
-    1. Improvement Plateau: delta_improvement < epsilon
-    2. Confidence Threshold: all metrics above thresholds
-    3. Retrieval Saturation: consecutive results highly similar
-    4. Search Budget: exceeded maximum API calls
+    Two-layer decision process:
+    1. RuntimeGovernor (global controls: time, budget, plateau, pivot)
+    2. ConfidenceEstimator action + legacy termination conditions (backup)
     """
 
     def __init__(self):
-        """Initialize Verification Planner."""
+        """Initialize Verification Planner with RuntimeGovernor."""
         self.settings = get_settings()
+        self.governor = RuntimeGovernor()
 
     def decide(
         self,
         current_result: VerificationResult,
         history: list[dict],
         search_budget_remaining: int,
+        refinement_count: int = 0,
     ) -> dict:
         """Make a verification decision.
         
@@ -44,6 +46,7 @@ class VerificationPlanner:
             current_result: Current VerificationResult
             history: List of previous verification round summaries
             search_budget_remaining: Remaining search budget
+            refinement_count: Consecutive refinement count without accept
             
         Returns:
             Decision dict with:
@@ -52,7 +55,34 @@ class VerificationPlanner:
                 - should_stop: bool
                 - refinement_targets: list[str] (if action is refinement)
         """
-        # Check termination conditions first
+        # Layer 1: RuntimeGovernor
+        governor_decision = self.governor.evaluate({
+            "overall_confidence": current_result.overall_confidence,
+            "verification_round": current_result.verification_rounds,
+            "remaining_budget": search_budget_remaining,
+            "history": history,
+            "refinement_count": refinement_count,
+        })
+
+        if governor_decision.action != "continue":
+            logger.info(
+                f"[Governor] {governor_decision.action}: {governor_decision.reason}"
+            )
+            action = self._governor_action_to_verification_action(
+                governor_decision.action, current_result
+            )
+            return {
+                "action": action,
+                "reason": f"[Governor] {governor_decision.reason}",
+                "should_stop": True,
+                "refinement_targets": (
+                    current_result.refinement_targets
+                    if action == VerificationAction.TARGETED_REFINEMENT
+                    else []
+                ),
+            }
+
+        # Layer 2: Legacy termination conditions (defense-in-depth)
         termination = self._check_termination(
             current_result, history, search_budget_remaining
         )
@@ -69,6 +99,52 @@ class VerificationPlanner:
             "should_stop": action == VerificationAction.ACCEPT,
             "refinement_targets": current_result.refinement_targets,
         }
+
+    @staticmethod
+    def _governor_action_to_verification_action(
+        governor_action: str,
+        result: VerificationResult,
+    ) -> VerificationAction:
+        """Map a Governor action to a VerificationAction.
+        
+        Uses CONDITIONAL_ACCEPT when resources are exhausted but
+        evidence is insufficient — this signals downstream that
+        the output needs risk warnings, not a clean pass.
+        """
+        if governor_action in ("early_stop", "max_rounds"):
+            # Time/rounds up — use relaxed force decision
+            if result.overall_confidence >= 0.7:
+                return VerificationAction.ACCEPT
+            if result.overall_confidence >= 0.5:
+                return VerificationAction.CONDITIONAL_ACCEPT
+            if result.contradiction_ratio > 0.4:
+                return VerificationAction.REJECT
+            # Low confidence but no strong contradiction — conditional accept with risk warning
+            return VerificationAction.CONDITIONAL_ACCEPT
+
+        if governor_action == "pivot":
+            # Idea not working — reject to try a different painpoint
+            return VerificationAction.REJECT
+
+        if governor_action == "plateau":
+            # No improvement — conditional accept if not high confidence
+            if result.overall_confidence >= 0.7:
+                return VerificationAction.ACCEPT
+            return VerificationAction.CONDITIONAL_ACCEPT
+
+        if governor_action == "budget_exhausted":
+            # Budget exhausted — force decision
+            if result.overall_confidence >= 0.7:
+                return VerificationAction.ACCEPT
+            if result.overall_confidence >= 0.5:
+                return VerificationAction.CONDITIONAL_ACCEPT
+            # Very low confidence — reject rather than accept bad output
+            if result.contradiction_ratio > 0.3:
+                return VerificationAction.REJECT
+            return VerificationAction.CONDITIONAL_ACCEPT
+
+        # Default fallback
+        return VerificationAction.CONDITIONAL_ACCEPT
 
     def _check_termination(
         self,
@@ -156,10 +232,12 @@ class VerificationPlanner:
     def _force_decision(self, result: VerificationResult) -> VerificationAction:
         """Force a final decision when termination is triggered.
         
-        Uses relaxed thresholds since we're being forced to decide.
+        Uses CONDITIONAL_ACCEPT when evidence is insufficient but
+        no strong contradictions exist. This ensures downstream
+        consumers know the output has risk warnings.
         """
-        # If overall confidence is reasonable, accept
-        if result.overall_confidence >= 0.6:
+        # If overall confidence is high, accept cleanly
+        if result.overall_confidence >= 0.7:
             return VerificationAction.ACCEPT
 
         # If novelty is the only issue and it's borderline
@@ -170,11 +248,15 @@ class VerificationPlanner:
         ):
             return VerificationAction.ACCEPT
 
-        # If clearly problematic, suggest refinement
+        # If clearly problematic, reject
         if result.contradiction_ratio > 0.4:
             return VerificationAction.REJECT
 
-        return VerificationAction.TARGETED_REFINEMENT
+        # Resources exhausted but confidence not high enough to accept
+        # and contradiction not high enough to reject.
+        # Use CONDITIONAL_ACCEPT — accept with risk warnings rather than
+        # treating as a clean pass.
+        return VerificationAction.CONDITIONAL_ACCEPT
 
     def _build_reason(self, result: VerificationResult) -> str:
         """Build a human-readable reason for the current action."""
